@@ -14,6 +14,7 @@ import { POINTS_PRESETS } from '../utils/scoring';
 import { compressLogoImage } from '../services/ocr/preprocess';
 import { isVisionApiConfigured } from '../services/ocr/visionProvider';
 import { TeamAvatar } from '../components/TeamAvatar';
+import { ToggleSwitch } from '../components/ToggleSwitch';
 
 interface SettingsPageProps {
   teams: TeamProfile[];
@@ -391,34 +392,26 @@ export function SettingsPage({
         </h2>
 
         <div className="space-y-2.5">
-          <label className="flex items-center justify-between p-3 rounded-xl bg-[#111] border border-white/10 cursor-pointer">
-            <span className="inline-flex items-center gap-2 text-sm text-white font-medium">
-              {settings.soundEnabled ? (
-                <Volume2 className="w-4 h-4 text-[#00ffcc]" />
-              ) : (
-                <VolumeX className="w-4 h-4 text-neutral-500" />
-              )}
-              Tap &amp; Notification Sounds
-            </span>
-            <input
-              type="checkbox"
-              checked={settings.soundEnabled}
-              onChange={(e) => onUpdateSettings({ soundEnabled: e.target.checked })}
-              className="w-4 h-4 accent-[#00ffcc]"
-            />
-          </label>
+          <ToggleSwitch
+            checked={settings.soundEnabled}
+            onChange={(checked) => onUpdateSettings({ soundEnabled: checked })}
+            label={
+              <>
+                {settings.soundEnabled ? (
+                  <Volume2 className="w-4 h-4 text-[#00ffcc]" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-neutral-500" />
+                )}
+                Tap &amp; Notification Sounds
+              </>
+            }
+          />
 
-          <label className="flex items-center justify-between p-3 rounded-xl bg-[#111] border border-white/10 cursor-pointer">
-            <span className="text-sm text-white font-medium">
-              Auto-advance to next match after OCR confirm
-            </span>
-            <input
-              type="checkbox"
-              checked={settings.autoAdvanceAfterOcr}
-              onChange={(e) => onUpdateSettings({ autoAdvanceAfterOcr: e.target.checked })}
-              className="w-4 h-4 accent-[#00ffcc]"
-            />
-          </label>
+          <ToggleSwitch
+            checked={settings.autoAdvanceAfterOcr}
+            onChange={(checked) => onUpdateSettings({ autoAdvanceAfterOcr: checked })}
+            label="Auto-advance to next match after OCR confirm"
+          />
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-[#111] border border-white/10">
             <div>

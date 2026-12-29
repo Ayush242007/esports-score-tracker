@@ -43,6 +43,8 @@ import { generateSampleScreenshotFile } from '../utils/sampleScreenshots';
 import { AnimatedNumber } from '../components/AnimatedNumber';
 import { BatchScanModal, type BatchRow } from '../components/BatchScanModal';
 import { ShareCard } from '../components/ShareCard';
+import { SlidingTabs } from '../components/SlidingTabs';
+import { ProgressButton } from '../components/ProgressButton';
 import {
   exportSessionCsv,
   exportSessionPdf,
@@ -349,63 +351,29 @@ export function TrackPage({
       {/* Match tabs bar */}
       <div className="glass-card rounded-2xl overflow-hidden neon-top-edge">
 
-        {/* Dynamic M1..MN + TOT Tabs */}
-        <div
-          className="flex overflow-x-auto bg-[#0f0f0f] border-b border-white/5"
-          role="tablist"
-          aria-label="Matches"
-        >
-          {Array.from({ length: matchCount }, (_, idx) => idx + 1).map((num) => {
-            const m = draft.matches[num];
-            const hasData = Boolean(m && (m.placement > 0 || m.kills > 0));
-            const isBooyah = m?.placement === 1;
-            const active = activeTab === num;
-            return (
-              <button
-                key={num}
-                role="tab"
-                type="button"
-                aria-selected={active}
-                onClick={() => {
-                  onTapSound();
-                  setActiveTab(num);
-                  setPendingConfirm(null);
-                }}
-                className={`relative flex-1 min-w-[46px] py-3.5 text-xs font-extrabold uppercase tracking-wider transition cursor-pointer border-b-2 ${
-                  active
-                    ? 'text-[#00ffcc] border-[#00ffcc] bg-[#00ffcc]/[0.07]'
-                    : 'text-neutral-500 border-transparent hover:text-white hover:bg-white/[0.02]'
-                }`}
-              >
-                M{num}
-                {hasData && (
-                  <span
-                    className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-                      isBooyah ? 'bg-amber-400' : 'bg-[#00ffcc]/75'
-                    }`}
-                  />
-                )}
-              </button>
-            );
-          })}
-          <button
-            role="tab"
-            type="button"
-            aria-selected={activeTab === 'tot'}
-            onClick={() => {
-              onTapSound();
-              setActiveTab('tot');
-              setPendingConfirm(null);
-            }}
-            className={`flex-1 min-w-[54px] py-3.5 text-xs font-extrabold uppercase tracking-wider transition cursor-pointer border-b-2 ${
-              activeTab === 'tot'
-                ? 'text-[#00ffcc] border-[#00ffcc] bg-[#00ffcc]/[0.07]'
-                : 'text-neutral-500 border-transparent hover:text-white hover:bg-white/[0.02]'
-            }`}
-          >
-            TOT
-          </button>
-        </div>
+        {/* Dynamic M1..MN + TOT Tabs with smooth gliding indicator */}
+        <SlidingTabs<number | 'tot'>
+          variant="underline"
+          value={activeTab}
+          onChange={(next) => {
+            onTapSound();
+            setActiveTab(next);
+            setPendingConfirm(null);
+          }}
+          options={[
+            ...Array.from({ length: matchCount }, (_, idx) => {
+              const num = idx + 1;
+              const m = draft.matches[num];
+              const hasData = Boolean(m && (m.placement > 0 || m.kills > 0));
+              return {
+                id: num as number | 'tot',
+                label: `M${num}`,
+                dotColor: hasData ? ((m?.placement === 1 ? 'gold' : 'mint') as 'gold' | 'mint') : null,
+              };
+            }),
+            { id: 'tot' as number | 'tot', label: 'TOT', dotColor: null },
+          ]}
+        />
 
         {/* Content Area */}
         <div className="p-5 sm:p-6">
@@ -753,32 +721,34 @@ export function TrackPage({
                   </span>
                   {showPlayers ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                 </button>
-                {showPlayers && (
-                  <div className="p-3.5 pt-1 grid grid-cols-2 sm:grid-cols-3 gap-2.5 border-t border-white/5">
-                    {[...activeTeam.players, activeTeam.substitute].map((pName, idx) => {
-                      const label = pName?.trim() || (idx === 4 ? 'Sub' : `Player ${idx + 1}`);
-                      const val = currentMatch.playerKills?.[idx]?.kills ?? 0;
-                      return (
-                        <div key={idx} className="bg-[#111] border border-white/10 rounded-lg p-2">
-                          <label className="block text-[10px] uppercase tracking-wider text-neutral-400 truncate mb-1">
-                            {idx === 4 ? `Sub: ${label}` : label}
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={30}
-                            value={val === 0 ? '' : val}
-                            placeholder="0"
-                            onChange={(e) =>
-                              handlePlayerKillChange(idx, label, Number(e.target.value) || 0)
-                            }
-                            className="w-full bg-[#1a1a1a] border border-white/10 rounded-md px-2 py-1 text-sm text-white"
-                          />
-                        </div>
-                      );
-                    })}
+                <div className="accordion-grid" data-open={showPlayers ? 'true' : 'false'}>
+                  <div className="accordion-inner">
+                    <div className="p-3.5 pt-2 grid grid-cols-2 sm:grid-cols-3 gap-2.5 border-t border-white/5">
+                      {[...activeTeam.players, activeTeam.substitute].map((pName, idx) => {
+                        const label = pName?.trim() || (idx === 4 ? 'Sub' : `Player ${idx + 1}`);
+                        const val = currentMatch.playerKills?.[idx]?.kills ?? 0;
+                        return (
+                          <div key={idx} className="bg-[#111] border border-white/10 rounded-lg p-2">
+                            <label className="block text-[10px] uppercase tracking-wider text-neutral-400 truncate mb-1">
+                              {idx === 4 ? `Sub: ${label}` : label}
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={30}
+                              value={val === 0 ? '' : val}
+                              placeholder="0"
+                              onChange={(e) =>
+                                handlePlayerKillChange(idx, label, Number(e.target.value) || 0)
+                              }
+                              className="w-full bg-[#1a1a1a] border border-white/10 rounded-md px-2 py-1 text-sm text-white"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                )}
+                </div>
               </div>
 
               {/* Match Points Display */}
@@ -966,26 +936,22 @@ export function TrackPage({
 
               {/* Save / History Actions */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  disabled={saving}
+                <ProgressButton
                   onClick={onSaveSession}
-                  className="py-3.5 px-4 rounded-xl bg-sky-500/15 hover:bg-sky-500 border border-sky-400/40 text-sky-300 hover:text-black text-sm font-bold uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-50"
-                >
-                  {saving ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Save className="w-4 h-4" />
-                  )}
-                  Save Session
-                </button>
+                  busy={saving}
+                  idleIcon={<Save className="w-4 h-4" />}
+                  label="Save Session"
+                  busyLabel="Saving…"
+                  doneLabel="Saved!"
+                  className="bg-sky-500/15 hover:bg-sky-500 border border-sky-400/40 text-sky-300 hover:text-black"
+                />
                 <button
                   type="button"
                   onClick={() => {
                     onTapSound();
                     setShowInlineHistory((v) => !v);
                   }}
-                  className="py-3.5 px-4 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 border border-sky-400/30 text-sky-200 text-sm font-bold uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer transition"
+                  className="squash-btn py-3.5 px-4 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 border border-sky-400/30 text-sky-200 text-sm font-bold uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <HistoryIcon className="w-4 h-4" />
                   {showInlineHistory ? 'Hide History' : 'View Saved History'}

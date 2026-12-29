@@ -65,13 +65,18 @@ export function normalizeRoomCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
 }
 
-export function getInviteLink(roomCode: string): string {
+export function getInviteLink(roomCode: string, view?: 'track' | 'history'): string {
   try {
     const url = new URL(window.location.href);
     url.searchParams.set('room', roomCode);
+    if (view === 'history') {
+      url.searchParams.set('tab', 'history');
+    } else {
+      url.searchParams.delete('tab');
+    }
     return url.toString();
   } catch {
-    return `?room=${roomCode}`;
+    return view === 'history' ? `?room=${roomCode}&tab=history` : `?room=${roomCode}`;
   }
 }
 
@@ -81,6 +86,16 @@ export function getRoomCodeFromUrl(): string {
     return normalizeRoomCode(params.get('room') || '');
   } catch {
     return '';
+  }
+}
+
+export function getInitialTabFromUrl(): 'track' | 'history' | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const t = (params.get('tab') || '').toLowerCase();
+    return t === 'history' ? 'history' : t === 'track' ? 'track' : null;
+  } catch {
+    return null;
   }
 }
 
@@ -522,6 +537,77 @@ export async function leaveSquadRoom(session: ActiveRoomSession): Promise<void> 
   saveActiveRoomSession(null);
 }
 
+export async function saveRecordToRoomHistory(
+  session: ActiveRoomSession,
+  record: import('../types').SavedRecord
+): Promise<boolean> {
+  const payload = stripUndefined({
+    ...record,
+    lastEditedBy: session.memberName,
+    updatedAt: Date.now(),
+    synced: true,
+  });
+
+  try {
+    const raw = localStorage.getItem(`est_room_cache_${session.roomCode}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as SquadRoomData;
+      parsed.history = { ...(parsed.history || {}), [record.firebaseId]: payload };
+      parsed.updatedAt = Date.now();
+      parsed.lastUpdatedBy = session.memberName;
+      localStorage.setItem(`est_room_cache_${session.roomCode}`, JSON.stringify(parsed));
+      const ch = getChannel();
+      ch?.postMessage({ type: 'room-update', room: parsed });
+      ch?.close();
+    }
+  } catch {
+    // ignore
+  }
+
+  const db = getDb();
+  if (!db || !navigator.onLine) return false;
+  try {
+    await set(ref(db, `squadRooms/${session.roomCode}/history/${record.firebaseId}`), payload);
+    await update(ref(db, `squadRooms/${session.roomCode}`), {
+      updatedAt: Date.now(),
+      lastUpdatedBy: session.memberName,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteRecordFromRoomHistory(
+  session: ActiveRoomSession,
+  recordId: string
+): Promise<boolean> {
+  try {
+    const raw = localStorage.getItem(`est_room_cache_${session.roomCode}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as SquadRoomData;
+      if (parsed.history) delete parsed.history[recordId];
+      parsed.updatedAt = Date.now();
+      parsed.lastUpdatedBy = session.memberName;
+      localStorage.setItem(`est_room_cache_${session.roomCode}`, JSON.stringify(parsed));
+      const ch = getChannel();
+      ch?.postMessage({ type: 'room-update', room: parsed });
+      ch?.close();
+    }
+  } catch {
+    // ignore
+  }
+
+  const db = getDb();
+  if (!db || !navigator.onLine) return false;
+  try {
+    await remove(ref(db, `squadRooms/${session.roomCode}/history/${recordId}`));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const SQUAD_ROOM_DB_RULES_SNIPPET = `{
   "rules": {
     "squadRooms": {
@@ -529,8 +615,15 @@ export const SQUAD_ROOM_DB_RULES_SNIPPET = `{
       ".write": false,
       "$roomCode": {
         ".read": "$roomCode.matches(/^[A-Z0-9]{6}$/)",
-        ".write": "$roomCode.matches(/^[A-Z0-9]{6}$/)"
+        ".write": "$roomCode.matches(/^[A-Z0-9]{6}$/)",
+        "history": {
+          "$recordId": {
+            ".read": "$roomCode.matches(/^[A-Z0-9]{6}$/)",
+            ".write": "$roomCode.matches(/^[A-Z0-9]{6}$/)"
+          }
+        }
       }
     }
   }
 }`;
+

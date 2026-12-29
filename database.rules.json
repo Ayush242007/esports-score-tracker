@@ -5,7 +5,13 @@
       ".write": false,
       "$roomCode": {
         ".read": "$roomCode.matches(/^[A-Z0-9]{6}$/)",
-        ".write": "$roomCode.matches(/^[A-Z0-9]{6}$/)"
+        ".write": "$roomCode.matches(/^[A-Z0-9]{6}$/)",
+        "history": {
+          "$recordId": {
+            ".read": "$roomCode.matches(/^[A-Z0-9]{6}$/)",
+            ".write": "$roomCode.matches(/^[A-Z0-9]{6}$/)"
+          }
+        }
       }
     },
     "users": {

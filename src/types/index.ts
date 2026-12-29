@@ -61,6 +61,7 @@ export interface SavedRecord {
   ownerUid?: string;
   synced?: boolean;
   updatedAt?: number;
+  lastEditedBy?: string;
 }
 
 export interface LegacyFirebaseRecord {
@@ -167,5 +168,6 @@ export interface SquadRoomData {
   pointsConfig: PointsConfig;
   draft: SessionDraft;
   members: Record<string, SquadMember>; // up to 5 members
+  history?: Record<string, SavedRecord>; // permanent shared history — view/edit anytime
 }
 

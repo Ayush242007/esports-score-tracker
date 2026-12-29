@@ -27,6 +27,7 @@ import {
   type ActiveRoomSession,
   type RoomSyncStatus,
 } from '../services/squadRoom';
+import { SlidingTabs } from './SlidingTabs';
 
 interface SquadRoomModalProps {
   open: boolean;
@@ -282,10 +283,24 @@ export function SquadRoomModal({
                   <button
                     type="button"
                     onClick={() => copyText(inviteLink, 'link', 'Invite link')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/40 hover:bg-black/60 border border-white/15 text-xs font-bold text-white cursor-pointer"
+                    className="squash-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/40 hover:bg-black/60 border border-white/15 text-xs font-bold text-white cursor-pointer"
                   >
                     {copiedKey === 'link' ? <Check className="w-3.5 h-3.5 text-[#00ffcc]" /> : <Link2 className="w-3.5 h-3.5 text-[#00ffcc]" />}
-                    Copy Link
+                    Live Link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(
+                        getInviteLink(activeSession.roomCode, 'history'),
+                        'hist',
+                        'Permanent history link'
+                      )
+                    }
+                    className="squash-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#00ffcc]/15 hover:bg-[#00ffcc]/28 border border-[#00ffcc]/45 text-xs font-bold text-[#00ffcc] cursor-pointer"
+                  >
+                    {copiedKey === 'hist' ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+                    History Link
                   </button>
                   <a
                     href={whatsappUrl}
@@ -401,37 +416,19 @@ export function SquadRoomModal({
             </>
           ) : (
             <>
-              {/* Create / Join switcher */}
-              <div className="grid grid-cols-2 gap-1.5 bg-[#111] p-1 rounded-xl border border-white/10">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('create');
-                    setError('');
-                  }}
-                  className={`py-2 rounded-lg text-xs font-bold uppercase tracking-wider cursor-pointer transition ${
-                    mode === 'create'
-                      ? 'bg-[#00ffcc] text-black'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
-                >
-                  Create Room
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('join');
-                    setError('');
-                  }}
-                  className={`py-2 rounded-lg text-xs font-bold uppercase tracking-wider cursor-pointer transition ${
-                    mode === 'join'
-                      ? 'bg-[#00ffcc] text-black'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
-                >
-                  Join with Code
-                </button>
-              </div>
+              {/* Create / Join gliding pill switcher */}
+              <SlidingTabs<'create' | 'join'>
+                variant="pill"
+                value={mode}
+                onChange={(next) => {
+                  setMode(next);
+                  setError('');
+                }}
+                options={[
+                  { id: 'create', label: 'Create Room' },
+                  { id: 'join', label: 'Join with Code' },
+                ]}
+              />
 
               {mode === 'create' ? (
                 <form onSubmit={handleCreate} className="space-y-3">

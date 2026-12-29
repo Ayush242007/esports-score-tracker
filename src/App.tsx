@@ -42,9 +42,12 @@ import {
   saveTeams,
 } from './services/storage';
 import {
+  deleteRecordFromRoomHistory,
+  getInitialTabFromUrl,
   getRoomCodeFromUrl,
   loadActiveRoomSession,
   pushSquadRoomUpdate,
+  saveRecordToRoomHistory,
   subscribeSquadRoom,
   type ActiveRoomSession,
   type RoomSyncStatus,
@@ -79,7 +82,7 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Calculator }> =
 ];
 
 export function App() {
-  const [tab, setTab] = useState<NavTab>('track');
+  const [tab, setTab] = useState<NavTab>(() => getInitialTabFromUrl() || 'track');
   const [online, setOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -92,7 +95,7 @@ export function App() {
   const [records, setRecords] = useState<SavedRecord[]>(() => loadLocalRecords());
   const [saving, setSaving] = useState<boolean>(false);
 
-  // Live Squad Room state (4–5 members watch & edit together via room code)
+  // Live Squad Room + Permanent Shared History state
   const [roomSession, setRoomSession] = useState<ActiveRoomSession | null>(() =>
     loadActiveRoomSession()
   );
@@ -113,7 +116,6 @@ export function App() {
   const soundRef = useRef(settings.soundEnabled);
   soundRef.current = settings.soundEnabled;
 
-  // Guard to avoid pushing remote updates straight back out
   const applyingRemoteRef = useRef(false);
   const pushTimerRef = useRef<number | null>(null);
 
@@ -146,9 +148,11 @@ export function App() {
     setConfirmState({ ...opts, open: true });
   }, []);
 
-  // Auto-open Join dialog if opened via ?room=CODE invite link
+  // Auto-open Join dialog when opened via ?room=CODE (and land on History if ?tab=history)
   useEffect(() => {
     const code = getRoomCodeFromUrl();
+    const targetTab = getInitialTabFromUrl();
+    if (targetTab) setTab(targetTab);
     if (code && code.length === 6) {
       setUrlJoinCode(code);
       setRoomModalOpen(true);
@@ -166,7 +170,6 @@ export function App() {
     };
   }, []);
 
-  // Autosave everything directly on this device
   useEffect(() => {
     saveDraft(draft);
   }, [draft]);
@@ -183,10 +186,22 @@ export function App() {
     saveLocalRecords(records);
   }, [records]);
 
-  const sortedRecords = useMemo(
-    () => [...records].sort((a, b) => (b.id || 0) - (a.id || 0)),
-    [records]
-  );
+  // Combine permanent shared room history + local history (newest version wins by firebaseId)
+  const combinedRecords = useMemo(() => {
+    const map = new Map<string, SavedRecord>();
+    for (const r of records) {
+      map.set(r.firebaseId, r);
+    }
+    if (roomData?.history) {
+      for (const [id, remoteRec] of Object.entries(roomData.history)) {
+        const existing = map.get(id);
+        if (!existing || (remoteRec.updatedAt || 0) >= (existing.updatedAt || 0)) {
+          map.set(id, { ...remoteRec, firebaseId: id, source: 'cloud', synced: true });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => (b.id || 0) - (a.id || 0));
+  }, [records, roomData?.history]);
 
   const activeTeam = useMemo<TeamProfile>(() => {
     return teams.find((t) => t.id === settings.activeTeamId) || teams[0] || createDefaultTeam();
@@ -199,7 +214,7 @@ export function App() {
     [draft.matches, settings.pointsConfig]
   );
 
-  // Subscribe to active live Squad Room
+  // Subscribe to permanent Squad Room (live draft + permanent history)
   useEffect(() => {
     if (!roomSession) {
       setRoomData(null);
@@ -233,7 +248,6 @@ export function App() {
             )
           );
         }
-        // Sync member names into local roster slots
         const memList = Object.values(remote.members || {});
         if (memList.length > 0) {
           setTeams((prev) =>
@@ -261,7 +275,6 @@ export function App() {
     return unsub;
   }, [roomSession, settings.activeTeamId]);
 
-  // Debounced broadcast helper when connected to a Squad Room
   const scheduleRoomPush = useCallback(
     (patch: Parameters<typeof pushSquadRoomUpdate>[1]) => {
       if (!roomSession || applyingRemoteRef.current) return;
@@ -341,7 +354,7 @@ export function App() {
     const now = new Date();
     const savedTeamName = activeTeam.name.trim() || 'Unnamed Squad';
     const record: SavedRecord = {
-      firebaseId: `local-${Date.now()}`,
+      firebaseId: `rec-${Date.now()}`,
       id: now.getTime(),
       saveDate: formatSaveDate(now),
       sessionName: draft.sessionName.trim() || 'Scrims Session',
@@ -361,15 +374,50 @@ export function App() {
         placementPoints: { ...settings.pointsConfig.placementPoints },
       },
       matches: JSON.parse(JSON.stringify(draft.matches)),
-      source: 'local',
+      source: roomSession ? 'cloud' : 'local',
       synced: Boolean(roomSession && roomStatus === 'live'),
       updatedAt: now.getTime(),
+      lastEditedBy: roomSession?.memberName,
     };
 
     setRecords((prev) => [record, ...prev]);
+
+    if (roomSession) {
+      await saveRecordToRoomHistory(roomSession, record);
+    }
+
+    await new Promise((r) => setTimeout(r, 320));
     setSaving(false);
     tapSound('success');
-    notify('success', 'Session saved!', `${savedTeamName} — ${record.total} pts saved.`);
+    notify(
+      'success',
+      roomSession ? 'Saved to Shared History!' : 'Session saved!',
+      roomSession
+        ? `${savedTeamName} — ${record.total} pts (visible & editable anytime in Room ${roomSession.roomCode})`
+        : `${savedTeamName} — ${record.total} pts saved on this device.`
+    );
+  }
+
+  async function handleUpdateSavedRecord(updated: SavedRecord) {
+    const withMeta: SavedRecord = {
+      ...updated,
+      updatedAt: Date.now(),
+      lastEditedBy: roomSession?.memberName || updated.lastEditedBy,
+    };
+    setRecords((prev) => {
+      const exists = prev.some((r) => r.firebaseId === withMeta.firebaseId);
+      return exists
+        ? prev.map((r) => (r.firebaseId === withMeta.firebaseId ? withMeta : r))
+        : [withMeta, ...prev];
+    });
+    if (roomSession) {
+      await saveRecordToRoomHistory(roomSession, withMeta);
+    }
+    notify(
+      'success',
+      'History record updated!',
+      `${withMeta.teamName} • ${withMeta.total} pts saved permanently.`
+    );
   }
 
   function handleResetSession() {
@@ -415,11 +463,17 @@ export function App() {
   function handleDeleteRecord(record: SavedRecord) {
     tapSound('warn');
     setRecords((prev) => prev.filter((r) => r.firebaseId !== record.firebaseId));
+    if (roomSession) {
+      deleteRecordFromRoomHistory(roomSession, record.firebaseId).catch(() => {});
+    }
     notify('info', 'Record deleted', `${record.teamName} — ${record.sessionName}`, {
       actionLabel: 'Undo',
       duration: 7000,
       onAction: () => {
         setRecords((prev) => [record, ...prev]);
+        if (roomSession) {
+          saveRecordToRoomHistory(roomSession, record).catch(() => {});
+        }
         notify('success', 'Record restored');
       },
     });
@@ -497,12 +551,16 @@ export function App() {
   }
 
   const roomMembersCount = roomData ? Object.keys(roomData.members || {}).length : 0;
+  const activeNavIndex = Math.max(
+    0,
+    NAV_ITEMS.findIndex((item) => item.id === tab)
+  );
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Top App Header */}
-      <header className="sticky top-0 z-30 bg-[#0d0d0d]/90 backdrop-blur-md border-b border-white/10">
-        <div className="max-w-5xl mx-auto px-3.5 py-3 flex items-center justify-between gap-2.5">
+      {/* Top App Header with safe-area-top protection */}
+      <header className="sticky top-0 z-30 bg-[#0d0d0d]/92 backdrop-blur-md border-b border-white/10 safe-pt">
+        <div className="max-w-5xl mx-auto px-3.5 pb-3 flex items-center justify-between gap-2.5">
           {/* Active Squad Name + Avatar */}
           <button
             type="button"
@@ -549,11 +607,19 @@ export function App() {
             </div>
           </button>
 
-          {/* Desktop Navigation Rail */}
+          {/* Desktop Navigation Rail with smooth gliding pill */}
           <nav
-            className="hidden md:flex items-center gap-1 bg-[#141414] border border-white/10 rounded-xl p-1"
+            className="hidden md:flex relative items-center bg-[#141414] border border-white/10 rounded-xl p-1"
             aria-label="Primary navigation"
           >
+            <div
+              aria-hidden="true"
+              className="pill-glide pointer-events-none absolute top-1 bottom-1 left-1 rounded-lg bg-[#00ffcc]/15 border border-[#00ffcc]/40"
+              style={{
+                width: `calc((100% - 8px) / ${NAV_ITEMS.length})`,
+                transform: `translateX(${activeNavIndex * 100}%)`,
+              }}
+            />
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -565,13 +631,11 @@ export function App() {
                     tapSound();
                     setTab(item.id);
                   }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold uppercase tracking-wider cursor-pointer transition ${
-                    active
-                      ? 'bg-[#00ffcc]/15 text-[#00ffcc] border border-[#00ffcc]/35'
-                      : 'text-neutral-400 hover:text-white border border-transparent'
+                  className={`relative z-10 inline-flex items-center justify-center gap-1.5 px-3 py-2 w-[92px] rounded-lg text-xs font-bold uppercase tracking-wider cursor-pointer transition-colors ${
+                    active ? 'text-[#00ffcc]' : 'text-neutral-400 hover:text-white'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className={`w-3.5 h-3.5 ${active ? 'animate-icon-pop' : ''}`} />
                   {item.label}
                 </button>
               );
@@ -585,12 +649,12 @@ export function App() {
               tapSound();
               setRoomModalOpen(true);
             }}
-            className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-bold uppercase tracking-wider cursor-pointer transition ${
+            className={`squash-btn shrink-0 inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-bold uppercase tracking-wider cursor-pointer ${
               roomSession
                 ? 'bg-[#00ffcc]/15 border-[#00ffcc]/50 text-[#00ffcc] glow-border'
                 : 'bg-[#181818] hover:bg-[#222] border-white/15 text-neutral-100'
             }`}
-            title="Connect 4–5 squad members to watch & edit live"
+            title="Connect 4–5 squad members & permanent shared history"
           >
             {roomSession ? (
               <>
@@ -608,7 +672,7 @@ export function App() {
         </div>
       </header>
 
-      {/* Live Squad Banner when connected */}
+      {/* Permanent Shared Squad Banner */}
       {roomSession && (
         <div className="bg-[#0e201b] border-b border-[#00ffcc]/25 px-4 py-1.5 text-center text-[11px] text-[#b4fff0]">
           <button
@@ -620,6 +684,7 @@ export function App() {
               Room {roomSession.roomCode}
             </span>
             <span>• {roomMembersCount}/5 members</span>
+            <span>• {combinedRecords.length} shared saved</span>
             {roomData?.lastUpdatedBy && <span>• Last edit: {roomData.lastUpdatedBy}</span>}
           </button>
         </div>
@@ -635,7 +700,7 @@ export function App() {
                 activeTeam={activeTeam}
                 settings={settings}
                 totals={totals}
-                history={sortedRecords}
+                history={combinedRecords}
                 saving={saving}
                 onUpdateDraft={handleUpdateDraft}
                 onUpdateMatch={handleUpdateMatch}
@@ -656,7 +721,7 @@ export function App() {
             </div>
 
             {/* Desktop Live Command Sidebar */}
-            <aside className="hidden lg:block space-y-4 sticky top-20">
+            <aside className="hidden lg:block space-y-4 sticky top-24">
               <div className="glass-card neon-top-edge rounded-2xl p-4 space-y-3">
                 <div className="flex items-center gap-3">
                   <TeamAvatar
@@ -691,22 +756,11 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setRoomModalOpen(true)}
-                  className="w-full py-2.5 px-3 rounded-xl bg-[#00ffcc]/12 hover:bg-[#00ffcc] border border-[#00ffcc]/35 text-[#00ffcc] hover:text-black text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+                  className="squash-btn w-full py-2.5 px-3 rounded-xl bg-[#00ffcc]/12 hover:bg-[#00ffcc] border border-[#00ffcc]/35 text-[#00ffcc] hover:text-black text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Users className="w-3.5 h-3.5" />
-                  {roomSession ? `Manage Room (${roomSession.roomCode})` : 'Connect 4–5 Members'}
+                  {roomSession ? `Manage Room (${roomSession.roomCode})` : 'Permanent Squad Share'}
                 </button>
-              </div>
-
-              <div className="glass-card rounded-2xl p-4 text-[11px] text-neutral-400 leading-relaxed">
-                <div className="font-bold uppercase tracking-wider text-neutral-200 mb-1">
-                  Quick Tips
-                </div>
-                <ul className="list-disc pl-4 space-y-1">
-                  <li>Tuned for Free Fire BR-Ranked <strong>#rank/15</strong> screenshots &amp; K-column sum.</li>
-                  <li>Use <strong>Squad Room</strong> to share one code so all 4–5 teammates edit live.</li>
-                  <li>Press <kbd className="px-1 bg-white/10 rounded">Ctrl+V</kbd> to paste a screenshot directly.</li>
-                </ul>
               </div>
             </aside>
           </div>
@@ -714,9 +768,12 @@ export function App() {
 
         {tab === 'history' && (
           <HistoryPage
-            records={sortedRecords}
+            records={combinedRecords}
             loading={false}
+            roomCode={roomSession?.roomCode}
+            onOpenShareRoom={() => setRoomModalOpen(true)}
             onLoadRecord={handleLoadRecord}
+            onUpdateRecord={handleUpdateSavedRecord}
             onDeleteRecord={handleDeleteRecord}
             onOpenProof={(url, title) => setProofView({ url, title })}
             onRequestConfirm={requestConfirm}
@@ -726,10 +783,10 @@ export function App() {
         )}
 
         {tab === 'stats' && (
-          <StatsPage records={sortedRecords} activeTeamName={displayTeamName} />
+          <StatsPage records={combinedRecords} activeTeamName={displayTeamName} />
         )}
 
-        {tab === 'board' && <LeaderboardPage records={sortedRecords} onNotify={notify} />}
+        {tab === 'board' && <LeaderboardPage records={combinedRecords} onNotify={notify} />}
 
         {tab === 'settings' && (
           <SettingsPage
@@ -757,12 +814,21 @@ export function App() {
         </span>
       </footer>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Bottom Navigation Bar with smooth gliding neon pill */}
       <nav
         className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0e0e0e]/95 backdrop-blur-md border-t border-white/10 safe-pb"
         aria-label="Mobile navigation"
       >
-        <div className="grid grid-cols-5 px-1 pt-1.5">
+        <div className="relative grid grid-cols-5 px-1.5 pt-1.5">
+          {/* Gliding pill behind active mobile tab */}
+          <div
+            aria-hidden="true"
+            className="pill-glide pointer-events-none absolute top-1.5 bottom-0 left-1.5 rounded-2xl bg-[#00ffcc]/12 border border-[#00ffcc]/30"
+            style={{
+              width: 'calc((100% - 12px) / 5)',
+              transform: `translateX(${activeNavIndex * 100}%)`,
+            }}
+          />
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -774,11 +840,11 @@ export function App() {
                   tapSound();
                   setTab(item.id);
                 }}
-                className={`flex flex-col items-center gap-0.5 py-1.5 rounded-xl cursor-pointer transition ${
+                className={`relative z-10 flex flex-col items-center gap-0.5 py-1.5 rounded-2xl cursor-pointer transition-colors ${
                   active ? 'text-[#00ffcc]' : 'text-neutral-500'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <Icon className={`w-5 h-5 ${active ? 'animate-icon-pop' : ''}`} />
                 <span className="text-[10px] font-bold uppercase tracking-wider">{item.label}</span>
               </button>
             );
@@ -807,6 +873,12 @@ export function App() {
                 t.id === settings.activeTeamId ? { ...t, name: room.squadName } : t
               )
             );
+          }
+          // Push existing local records into newly created room so history is immediately shared permanently!
+          if (session && !room?.history && records.length > 0) {
+            records.slice(0, 30).forEach((rec) => {
+              saveRecordToRoomHistory(session, rec).catch(() => {});
+            });
           }
         }}
         onNotify={notify}
