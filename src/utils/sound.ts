@@ -58,7 +58,11 @@ export function playTapSound(enabled: boolean, tone: 'tap' | 'success' | 'warn' 
       osc.stop(now + 0.05);
     }
 
-    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+    if (
+      typeof navigator !== 'undefined' &&
+      'vibrate' in navigator &&
+      (!('userActivation' in navigator) || navigator.userActivation?.hasBeenActive)
+    ) {
       navigator.vibrate(tone === 'success' ? [12, 20, 12] : 8);
     }
   } catch {

@@ -58,8 +58,9 @@ export function StatsPage({ records, activeTeamName }: StatsPageProps) {
       totalKills += t.totalKills;
       booyahs += t.booyahs;
 
+      const rawLabel = (r.sessionName || r.sessionDate.slice(5)).trim();
       trend.push({
-        label: r.sessionName ? r.sessionName.slice(0, 10) : r.sessionDate.slice(5),
+        label: rawLabel.length > 14 ? `${rawLabel.slice(0, 13)}…` : rawLabel,
         points: t.grandTotal,
         kills: t.totalKills,
       });
