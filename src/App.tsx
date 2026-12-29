@@ -862,6 +862,7 @@ export function App() {
         activeTeam={activeTeam}
         draft={draft}
         pointsConfig={settings.pointsConfig}
+        existingHistory={combinedRecords}
         onSessionChange={(session, room, status) => {
           setRoomSession(session);
           setRoomData(room);
@@ -873,12 +874,6 @@ export function App() {
                 t.id === settings.activeTeamId ? { ...t, name: room.squadName } : t
               )
             );
-          }
-          // Push existing local records into newly created room so history is immediately shared permanently!
-          if (session && !room?.history && records.length > 0) {
-            records.slice(0, 30).forEach((rec) => {
-              saveRecordToRoomHistory(session, rec).catch(() => {});
-            });
           }
         }}
         onNotify={notify}

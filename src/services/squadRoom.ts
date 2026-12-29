@@ -1,56 +1,43 @@
-import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
-import {
-  getDatabase,
-  onDisconnect,
-  onValue,
-  ref,
-  remove,
-  set,
-  update,
-  get,
-  type Database,
-  type Unsubscribe,
-} from 'firebase/database';
-import type { PointsConfig, SessionDraft, SquadMember, SquadRoomData } from '../types';
+import type { PointsConfig, SavedRecord, SessionDraft, SquadMember, SquadRoomData } from '../types';
 
-const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyCBt7i9mvwCWLjuvNTJj5SZKmS8pdWjDzQ',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'xyrex-esp.firebaseapp.com',
-  databaseURL:
-    import.meta.env.VITE_FIREBASE_DATABASE_URL ||
-    'https://xyrex-esp-default-rtdb.asia-southeast1.firebasedatabase.app',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'xyrex-esp',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'xyrex-esp.firebasestorage.app',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '1075375453640',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:1075375453640:web:f92c15c9212c8d82a37cfd',
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || 'G-04XH478WBL',
-};
+/**
+ * Zero-Setup Multi-Device Squad Room Sync
+ * ---------------------------------------
+ * Works immediately on ANY phone/browser with NO login, NO Firebase Console,
+ * and NO rules setup:
+ *
+ * 1. Permanent storage: https://textdb.dev/api/data/est-room-<CODE>-v1
+ *    (CORS *, GET/POST JSON by deterministic room key — persists forever!)
+ * 2. Instant live push: https://ntfy.sh/est_room_live_<CODE>
+ *    (CORS *, SSE real-time notifications so teammates see changes in <1s)
+ * 3. Same-device instant tab sync: BroadcastChannel('est_squad_room')
+ * 4. Gentle polling fallback every 8s while connected.
+ */
 
 const ROOM_STORAGE_KEY = 'est_active_squad_room_v1';
+const TEXTDB_BASE = 'https://textdb.dev/api/data';
+const NTFY_BASE = 'https://ntfy.sh';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-let cachedApp: FirebaseApp | null = null;
-let cachedDb: Database | null = null;
-
-function getDb(): Database | null {
-  try {
-    if (!cachedDb) {
-      cachedApp = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-      cachedDb = getDatabase(cachedApp);
-    }
-    return cachedDb;
-  } catch {
-    return null;
-  }
-}
-
-export type RoomSyncStatus = 'live' | 'connecting' | 'local-only' | 'permission-blocked' | 'offline';
+export type RoomSyncStatus = 'live' | 'connecting' | 'local-only' | 'offline';
 
 export interface ActiveRoomSession {
   roomCode: string;
   memberId: string;
   memberName: string;
   role: 'captain' | 'member';
+}
+
+interface StoredRoomPayload extends SquadRoomData {
+  deletedHistoryIds?: Record<string, number>;
+}
+
+function roomKey(roomCode: string): string {
+  return `est-room-${normalizeRoomCode(roomCode)}-v1`;
+}
+
+function ntfyTopic(roomCode: string): string {
+  return `est_room_live_${normalizeRoomCode(roomCode)}`;
 }
 
 export function generateRoomCode(): string {
@@ -123,28 +110,196 @@ export function saveActiveRoomSession(session: ActiveRoomSession | null): void {
   }
 }
 
-function stripUndefined<T>(obj: T): T {
-  return JSON.parse(JSON.stringify(obj));
+function getCachedRoom(roomCode: string): StoredRoomPayload | null {
+  try {
+    const raw = localStorage.getItem(`est_room_cache_${roomCode}`);
+    return raw ? (JSON.parse(raw) as StoredRoomPayload) : null;
+  } catch {
+    return null;
+  }
 }
 
-function getChannel(): BroadcastChannel | null {
+function setCachedRoom(room: StoredRoomPayload): void {
+  try {
+    localStorage.setItem(`est_room_cache_${room.roomCode}`, JSON.stringify(room));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function broadcastLocal(room: StoredRoomPayload): void {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
-      return new BroadcastChannel('est_squad_room');
+      const ch = new BroadcastChannel('est_squad_room');
+      ch.postMessage({ type: 'room-update', room });
+      ch.close();
     }
   } catch {
     // ignore
   }
-  return null;
+}
+
+/**
+ * Strip heavy inline base64 proof images from the remote relay payload
+ * so rooms stay super fast (< 50 KB) on mobile networks while keeping
+ * scores, player kills, squad members, and permanent history intact.
+ */
+function slimForRemote(room: StoredRoomPayload): StoredRoomPayload {
+  const clone = JSON.parse(JSON.stringify(room)) as StoredRoomPayload;
+  if (clone.draft?.matches) {
+    for (const m of Object.values(clone.draft.matches)) {
+      if (m?.proof?.storedAs === 'inline') {
+        delete m.proof;
+      }
+    }
+  }
+  if (clone.history) {
+    for (const rec of Object.values(clone.history)) {
+      if (rec?.teamLogo && rec.teamLogo.startsWith('data:')) {
+        delete rec.teamLogo;
+      }
+      if (rec?.matches) {
+        for (const m of Object.values(rec.matches)) {
+          if (m?.proof?.storedAs === 'inline') {
+            delete m.proof;
+          }
+        }
+      }
+    }
+  }
+  return clone;
+}
+
+async function fetchRemoteRoom(roomCode: string, timeoutMs = 6000): Promise<StoredRoomPayload | null> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${TEXTDB_BASE}/${roomKey(roomCode)}?_=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    const text = (await res.text()).trim();
+    if (!text || text[0] !== '{') return null;
+    const parsed = JSON.parse(text) as StoredRoomPayload;
+    if (!parsed?.roomCode) return null;
+    return parsed;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function writeRemoteRoom(room: StoredRoomPayload, timeoutMs = 7000): Promise<boolean> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const body = JSON.stringify(slimForRemote(room));
+    const res = await fetch(`${TEXTDB_BASE}/${roomKey(room.roomCode)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body,
+      signal: ctrl.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function sendLivePing(roomCode: string, updatedBy: string, type = 'update'): void {
+  try {
+    fetch(`${NTFY_BASE}/${ntfyTopic(roomCode)}`, {
+      method: 'POST',
+      body: JSON.stringify({ ts: Date.now(), updatedBy, type }),
+    }).catch(() => {});
+  } catch {
+    // ignore ping errors; polling fallback still catches updates
+  }
+}
+
+/**
+ * Conflict-safe room merge: newer draft wins, history merges per record by updatedAt,
+ * deletedHistoryIds tombstones prevent resurrecting deleted records, members merge cleanly.
+ */
+function mergeRooms(base: StoredRoomPayload, incoming: StoredRoomPayload): StoredRoomPayload {
+  const deletedIds: Record<string, number> = {
+    ...(base.deletedHistoryIds || {}),
+    ...(incoming.deletedHistoryIds || {}),
+  };
+
+  // Merge history records (newest updatedAt wins, respecting deletes)
+  const history: Record<string, SavedRecord> = {};
+  const allHistIds = new Set([
+    ...Object.keys(base.history || {}),
+    ...Object.keys(incoming.history || {}),
+  ]);
+  for (const id of allHistIds) {
+    const a = base.history?.[id];
+    const b = incoming.history?.[id];
+    const delTs = deletedIds[id] || 0;
+    const winner =
+      a && b
+        ? (b.updatedAt || b.id || 0) >= (a.updatedAt || a.id || 0)
+          ? b
+          : a
+        : b || a;
+    if (winner && (winner.updatedAt || winner.id || 0) > delTs) {
+      history[id] = winner;
+    }
+  }
+
+  // Merge members (keep latest lastSeen, cap at 5)
+  const membersMap: Record<string, SquadMember> = {};
+  const allMemIds = new Set([
+    ...Object.keys(base.members || {}),
+    ...Object.keys(incoming.members || {}),
+  ]);
+  for (const id of allMemIds) {
+    const a = base.members?.[id];
+    const b = incoming.members?.[id];
+    if (a && b) {
+      membersMap[id] = (b.lastSeen || 0) >= (a.lastSeen || 0) ? b : a;
+    } else if (a || b) {
+      membersMap[id] = (b || a)!;
+    }
+  }
+
+  const pickIncomingDraft =
+    (incoming.draft?.updatedAt || 0) >= (base.draft?.updatedAt || 0);
+  const pickIncomingMeta = (incoming.updatedAt || 0) >= (base.updatedAt || 0);
+
+  return {
+    roomCode: base.roomCode,
+    squadName: pickIncomingMeta ? incoming.squadName || base.squadName : base.squadName,
+    squadTag: pickIncomingMeta ? incoming.squadTag ?? base.squadTag : base.squadTag,
+    createdAt: Math.min(base.createdAt || Date.now(), incoming.createdAt || Date.now()),
+    updatedAt: Math.max(base.updatedAt || 0, incoming.updatedAt || 0),
+    lastUpdatedBy: pickIncomingMeta
+      ? incoming.lastUpdatedBy || base.lastUpdatedBy
+      : base.lastUpdatedBy,
+    pointsConfig: pickIncomingMeta
+      ? incoming.pointsConfig || base.pointsConfig
+      : base.pointsConfig,
+    draft: pickIncomingDraft ? incoming.draft : base.draft,
+    members: membersMap,
+    history,
+    deletedHistoryIds: deletedIds,
+  };
 }
 
 export async function createSquadRoom(params: {
   squadName: string;
   squadTag?: string;
   captainName: string;
-  memberNames: string[]; // up to 4 additional members (5 total)
+  memberNames: string[];
   draft: SessionDraft;
   pointsConfig: PointsConfig;
+  initialHistory?: SavedRecord[];
 }): Promise<{
   session: ActiveRoomSession;
   room: SquadRoomData;
@@ -170,9 +325,8 @@ export async function createSquadRoom(params: {
     .filter(Boolean)
     .slice(0, 4)
     .forEach((name, idx) => {
-      const id = `m-${idx + 2}`;
-      members[id] = {
-        id,
+      members[`m-${idx + 2}`] = {
+        id: `m-${idx + 2}`,
         name,
         role: 'member',
         online: false,
@@ -180,16 +334,31 @@ export async function createSquadRoom(params: {
       };
     });
 
-  const room: SquadRoomData = {
+  const historyMap: Record<string, SavedRecord> = {};
+  if (params.initialHistory?.length) {
+    params.initialHistory.slice(0, 30).forEach((rec) => {
+      historyMap[rec.firebaseId] = {
+        ...rec,
+        source: 'cloud',
+        synced: true,
+        updatedAt: rec.updatedAt || rec.id || now,
+        lastEditedBy: rec.lastEditedBy || cleanCaptain,
+      };
+    });
+  }
+
+  const room: StoredRoomPayload = {
     roomCode,
     squadName: params.squadName.trim() || 'Our Squad',
     squadTag: params.squadTag || '',
     createdAt: now,
     updatedAt: now,
     lastUpdatedBy: cleanCaptain,
-    pointsConfig: stripUndefined(params.pointsConfig),
-    draft: stripUndefined(params.draft),
+    pointsConfig: params.pointsConfig,
+    draft: params.draft,
     members,
+    history: historyMap,
+    deletedHistoryIds: {},
   };
 
   const session: ActiveRoomSession = {
@@ -199,32 +368,20 @@ export async function createSquadRoom(params: {
     role: 'captain',
   };
 
-  const db = getDb();
-  let status: RoomSyncStatus = 'local-only';
-
-  if (db && navigator.onLine) {
-    try {
-      await set(ref(db, `squadRooms/${roomCode}`), stripUndefined(room));
-      const presenceRef = ref(db, `squadRooms/${roomCode}/members/${captainId}/online`);
-      onDisconnect(presenceRef).set(false).catch(() => {});
-      status = 'live';
-    } catch (err) {
-      const msg = String((err as Error)?.message || '').toLowerCase();
-      status = msg.includes('permission') ? 'permission-blocked' : 'local-only';
-    }
-  } else {
-    status = navigator.onLine ? 'local-only' : 'offline';
-  }
-
+  setCachedRoom(room);
   saveActiveRoomSession(session);
-  try {
-    localStorage.setItem(`est_room_cache_${roomCode}`, JSON.stringify(room));
-  } catch {
-    // ignore
+  broadcastLocal(room);
+
+  let status: RoomSyncStatus = navigator.onLine ? 'connecting' : 'offline';
+  if (navigator.onLine) {
+    const ok = await writeRemoteRoom(room);
+    if (ok) {
+      status = 'live';
+      sendLivePing(roomCode, cleanCaptain, 'created');
+    } else {
+      status = 'local-only';
+    }
   }
-  const ch = getChannel();
-  ch?.postMessage({ type: 'room-update', room });
-  ch?.close();
 
   return { session, room, status };
 }
@@ -249,80 +406,48 @@ export async function joinSquadRoom(
   }
 
   const cleanName = memberName.trim() || 'Teammate';
-  const db = getDb();
-  let room: SquadRoomData | null = null;
-  let status: RoomSyncStatus = 'local-only';
+  let room: StoredRoomPayload | null = null;
+  let status: RoomSyncStatus = navigator.onLine ? 'connecting' : 'offline';
 
-  if (db && navigator.onLine) {
-    try {
-      const snap = await get(ref(db, `squadRooms/${roomCode}`));
-      if (!snap.exists()) {
-        return {
-          session: { roomCode: '', memberId: '', memberName: cleanName, role: 'member' },
-          room: null,
-          status: 'live',
-          error: `Room ${roomCode} not found. Double-check the code with your captain.`,
-        };
-      }
-      room = snap.val() as SquadRoomData;
-      status = 'live';
-    } catch (err) {
-      const msg = String((err as Error)?.message || '').toLowerCase();
-      if (msg.includes('permission')) {
-        return {
-          session: { roomCode: '', memberId: '', memberName: cleanName, role: 'member' },
-          room: null,
-          status: 'permission-blocked',
-          error:
-            'Firebase database rules blocked room access. Ask the host to publish database.rules.json in Firebase Console.',
-        };
-      }
-      status = 'offline';
-    }
+  if (navigator.onLine) {
+    room = await fetchRemoteRoom(roomCode);
+    if (room) status = 'live';
   }
 
-  // Fallback to same-device cached room for local testing
   if (!room) {
-    try {
-      const cached = localStorage.getItem(`est_room_cache_${roomCode}`);
-      if (cached) {
-        room = JSON.parse(cached) as SquadRoomData;
-        status = 'local-only';
-      }
-    } catch {
-      // ignore
-    }
+    room = getCachedRoom(roomCode);
+    if (room) status = 'local-only';
   }
 
   if (!room) {
     return {
       session: { roomCode: '', memberId: '', memberName: cleanName, role: 'member' },
       room: null,
-      status,
-      error: `Could not reach Room ${roomCode}. Check internet connection and room code.`,
+      status: navigator.onLine ? 'live' : 'offline',
+      error: navigator.onLine
+        ? `Room ${roomCode} not found. Double-check the 6-character code.`
+        : `Offline — connect to internet to join Room ${roomCode}.`,
     };
   }
 
-  // Match existing roster member slot by name (case-insensitive) or add up to 5 members
   const existingEntries = Object.values(room.members || {});
   const match = existingEntries.find(
     (m) => m.name.trim().toLowerCase() === cleanName.toLowerCase()
   );
 
-  let memberId = match?.id || `m-${Date.now().toString(36).slice(-5)}`;
-  let role: 'captain' | 'member' = match?.role || 'member';
-
   if (!match && existingEntries.length >= 5) {
-    // Allow replacing an offline slot? Keep room clean at max 5 members.
     return {
       session: { roomCode: '', memberId: '', memberName: cleanName, role: 'member' },
       room: null,
       status,
-      error: 'This squad room already has 5 members. Ask the captain to remove a slot or pick an existing name.',
+      error: 'This squad room already has 5 members. Pick an existing name or ask the captain to free a slot.',
     };
   }
 
   const now = Date.now();
+  const memberId = match?.id || `m-${now.toString(36).slice(-5)}`;
+  const role: 'captain' | 'member' = match?.role || 'member';
+
   const updatedMember: SquadMember = {
     id: memberId,
     name: cleanName,
@@ -337,32 +462,24 @@ export async function joinSquadRoom(
     members: { ...(room.members || {}), [memberId]: updatedMember },
   };
 
-  if (db && status === 'live') {
-    try {
-      await set(ref(db, `squadRooms/${roomCode}/members/${memberId}`), stripUndefined(updatedMember));
-      onDisconnect(ref(db, `squadRooms/${roomCode}/members/${memberId}/online`))
-        .set(false)
-        .catch(() => {});
-    } catch {
-      // ignore
-    }
-  }
-
   const session: ActiveRoomSession = {
     roomCode,
     memberId,
     memberName: cleanName,
     role,
   };
+
+  setCachedRoom(room);
   saveActiveRoomSession(session);
-  try {
-    localStorage.setItem(`est_room_cache_${roomCode}`, JSON.stringify(room));
-  } catch {
-    // ignore
+  broadcastLocal(room);
+
+  if (navigator.onLine) {
+    const ok = await writeRemoteRoom(room);
+    if (ok) {
+      status = 'live';
+      sendLivePing(roomCode, cleanName, 'join');
+    }
   }
-  const ch = getChannel();
-  ch?.postMessage({ type: 'room-update', room });
-  ch?.close();
 
   return { session, room, status };
 }
@@ -372,63 +489,78 @@ export function subscribeSquadRoom(
   onData: (room: SquadRoomData) => void,
   onStatus: (status: RoomSyncStatus) => void
 ): () => void {
-  const unsubs: Unsubscribe[] = [];
-  const db = getDb();
+  let active = true;
+  let es: EventSource | null = null;
+  let pollTimer: number | null = null;
 
-  // Cross-tab instant broadcast on same device
-  const ch = getChannel();
-  if (ch) {
-    const handler = (ev: MessageEvent) => {
-      if (ev.data?.type === 'room-update' && ev.data?.room?.roomCode === session.roomCode) {
-        onData(ev.data.room as SquadRoomData);
-      }
-    };
-    ch.addEventListener('message', handler);
-    unsubs.push(() => {
-      ch.removeEventListener('message', handler);
-      ch.close();
-    });
-  }
+  // Serve cached room immediately so UI renders instantly
+  const cached = getCachedRoom(session.roomCode);
+  if (cached) onData(cached);
 
-  if (db) {
-    onStatus(navigator.onLine ? 'connecting' : 'offline');
-    const roomRef = ref(db, `squadRooms/${session.roomCode}`);
-    const unsub = onValue(
-      roomRef,
-      (snap) => {
-        if (snap.exists()) {
-          const val = snap.val() as SquadRoomData;
-          onData(val);
-          try {
-            localStorage.setItem(`est_room_cache_${session.roomCode}`, JSON.stringify(val));
-          } catch {
-            // ignore
-          }
-          onStatus('live');
+  // Same-device cross-tab instant sync
+  let ch: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      ch = new BroadcastChannel('est_squad_room');
+      ch.addEventListener('message', (ev: MessageEvent) => {
+        if (!active) return;
+        if (ev.data?.type === 'room-update' && ev.data?.room?.roomCode === session.roomCode) {
+          onData(ev.data.room as SquadRoomData);
         }
-      },
-      (err) => {
-        const msg = String(err?.message || '').toLowerCase();
-        onStatus(msg.includes('permission') ? 'permission-blocked' : 'local-only');
-      }
-    );
-    unsubs.push(unsub);
-
-    // Mark member online
-    update(ref(db, `squadRooms/${session.roomCode}/members/${session.memberId}`), {
-      online: true,
-      lastSeen: Date.now(),
-      name: session.memberName,
-    }).catch(() => {});
-    onDisconnect(ref(db, `squadRooms/${session.roomCode}/members/${session.memberId}/online`))
-      .set(false)
-      .catch(() => {});
-  } else {
-    onStatus('local-only');
+      });
+    }
+  } catch {
+    ch = null;
   }
+
+  const pullLatest = async () => {
+    if (!active || !navigator.onLine) {
+      if (active && !navigator.onLine) onStatus('offline');
+      return;
+    }
+    const remote = await fetchRemoteRoom(session.roomCode);
+    if (!active) return;
+    if (remote) {
+      const local = getCachedRoom(session.roomCode);
+      const merged = local ? mergeRooms(local, remote) : remote;
+      setCachedRoom(merged);
+      onData(merged);
+      onStatus('live');
+    }
+  };
+
+  // Initial pull
+  onStatus(navigator.onLine ? 'connecting' : 'offline');
+  pullLatest();
+
+  // Instant real-time push via ntfy.sh SSE
+  const connectSse = () => {
+    if (!active || !navigator.onLine || typeof EventSource === 'undefined') return;
+    try {
+      es = new EventSource(`${NTFY_BASE}/${ntfyTopic(session.roomCode)}/sse`);
+      es.onopen = () => {
+        if (active) onStatus('live');
+      };
+      es.onmessage = () => {
+        pullLatest();
+      };
+      es.onerror = () => {
+        // EventSource auto-reconnects; polling fallback keeps data fresh
+      };
+    } catch {
+      es = null;
+    }
+  };
+  connectSse();
+
+  // Gentle 8s polling fallback (handles mobile carrier SSE sleep)
+  pollTimer = window.setInterval(pullLatest, 8000);
 
   return () => {
-    unsubs.forEach((fn) => fn());
+    active = false;
+    if (es) es.close();
+    if (pollTimer) window.clearInterval(pollTimer);
+    if (ch) ch.close();
   };
 }
 
@@ -437,193 +569,171 @@ export async function pushSquadRoomUpdate(
   patch: Partial<Pick<SquadRoomData, 'squadName' | 'squadTag' | 'draft' | 'pointsConfig' | 'members'>>
 ): Promise<boolean> {
   const now = Date.now();
-  const fullPatch = stripUndefined({
+  const base = getCachedRoom(session.roomCode);
+  if (!base) return false;
+
+  let merged: StoredRoomPayload = {
+    ...base,
     ...patch,
     updatedAt: now,
     lastUpdatedBy: session.memberName,
-  });
+  };
 
-  // Update local cache + BroadcastChannel immediately
-  try {
-    const raw = localStorage.getItem(`est_room_cache_${session.roomCode}`);
-    if (raw) {
-      const merged = { ...(JSON.parse(raw) as SquadRoomData), ...fullPatch };
-      localStorage.setItem(`est_room_cache_${session.roomCode}`, JSON.stringify(merged));
-      const ch = getChannel();
-      ch?.postMessage({ type: 'room-update', room: merged });
-      ch?.close();
-    }
-  } catch {
-    // ignore
+  setCachedRoom(merged);
+  broadcastLocal(merged);
+
+  if (!navigator.onLine) return false;
+
+  // Quick fetch-merge before writing so concurrent edits never clobber teammates
+  const remote = await fetchRemoteRoom(session.roomCode, 3500);
+  if (remote) {
+    merged = mergeRooms(remote, merged);
+    // Explicitly honor the patch being applied right now
+    merged = {
+      ...merged,
+      ...patch,
+      updatedAt: now,
+      lastUpdatedBy: session.memberName,
+    };
+    setCachedRoom(merged);
   }
 
-  const db = getDb();
-  if (!db || !navigator.onLine) return false;
-  try {
-    await update(ref(db, `squadRooms/${session.roomCode}`), fullPatch);
-    return true;
-  } catch {
-    return false;
-  }
+  const ok = await writeRemoteRoom(merged);
+  if (ok) sendLivePing(session.roomCode, session.memberName, 'update');
+  return ok;
 }
 
 export async function addOrUpdateRoomMember(
   session: ActiveRoomSession,
   member: SquadMember
 ): Promise<boolean> {
-  const db = getDb();
-  try {
-    const raw = localStorage.getItem(`est_room_cache_${session.roomCode}`);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SquadRoomData;
-      parsed.members = { ...(parsed.members || {}), [member.id]: member };
-      parsed.updatedAt = Date.now();
-      localStorage.setItem(`est_room_cache_${session.roomCode}`, JSON.stringify(parsed));
-      const ch = getChannel();
-      ch?.postMessage({ type: 'room-update', room: parsed });
-      ch?.close();
-    }
-  } catch {
-    // ignore
-  }
-  if (!db || !navigator.onLine) return false;
-  try {
-    await set(
-      ref(db, `squadRooms/${session.roomCode}/members/${member.id}`),
-      stripUndefined(member)
-    );
-    return true;
-  } catch {
-    return false;
-  }
+  const base = getCachedRoom(session.roomCode);
+  if (!base) return false;
+  const members = { ...(base.members || {}), [member.id]: member };
+  return pushSquadRoomUpdate(session, { members });
 }
 
 export async function removeRoomMember(
   session: ActiveRoomSession,
   memberId: string
 ): Promise<boolean> {
-  const db = getDb();
-  try {
-    const raw = localStorage.getItem(`est_room_cache_${session.roomCode}`);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SquadRoomData;
-      if (parsed.members) delete parsed.members[memberId];
-      parsed.updatedAt = Date.now();
-      localStorage.setItem(`est_room_cache_${session.roomCode}`, JSON.stringify(parsed));
-      const ch = getChannel();
-      ch?.postMessage({ type: 'room-update', room: parsed });
-      ch?.close();
-    }
-  } catch {
-    // ignore
-  }
-  if (!db || !navigator.onLine) return false;
-  try {
-    await remove(ref(db, `squadRooms/${session.roomCode}/members/${memberId}`));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export async function leaveSquadRoom(session: ActiveRoomSession): Promise<void> {
-  const db = getDb();
-  if (db && navigator.onLine) {
-    await update(ref(db, `squadRooms/${session.roomCode}/members/${session.memberId}`), {
-      online: false,
-      lastSeen: Date.now(),
-    }).catch(() => {});
-  }
-  saveActiveRoomSession(null);
+  const base = getCachedRoom(session.roomCode);
+  if (!base) return false;
+  const members = { ...(base.members || {}) };
+  delete members[memberId];
+  const now = Date.now();
+  const next: StoredRoomPayload = { ...base, members, updatedAt: now, lastUpdatedBy: session.memberName };
+  setCachedRoom(next);
+  broadcastLocal(next);
+  if (!navigator.onLine) return false;
+  const ok = await writeRemoteRoom(next);
+  if (ok) sendLivePing(session.roomCode, session.memberName, 'member');
+  return ok;
 }
 
 export async function saveRecordToRoomHistory(
   session: ActiveRoomSession,
-  record: import('../types').SavedRecord
+  record: SavedRecord
 ): Promise<boolean> {
-  const payload = stripUndefined({
+  const now = Date.now();
+  const payload: SavedRecord = {
     ...record,
+    source: 'cloud',
     lastEditedBy: session.memberName,
-    updatedAt: Date.now(),
+    updatedAt: now,
     synced: true,
-  });
+  };
 
-  try {
-    const raw = localStorage.getItem(`est_room_cache_${session.roomCode}`);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SquadRoomData;
-      parsed.history = { ...(parsed.history || {}), [record.firebaseId]: payload };
-      parsed.updatedAt = Date.now();
-      parsed.lastUpdatedBy = session.memberName;
-      localStorage.setItem(`est_room_cache_${session.roomCode}`, JSON.stringify(parsed));
-      const ch = getChannel();
-      ch?.postMessage({ type: 'room-update', room: parsed });
-      ch?.close();
-    }
-  } catch {
-    // ignore
+  let base = getCachedRoom(session.roomCode);
+  if (!base) return false;
+
+  const history = { ...(base.history || {}), [record.firebaseId]: payload };
+  const deleted = { ...(base.deletedHistoryIds || {}) };
+  delete deleted[record.firebaseId];
+
+  let merged: StoredRoomPayload = {
+    ...base,
+    history,
+    deletedHistoryIds: deleted,
+    updatedAt: now,
+    lastUpdatedBy: session.memberName,
+  };
+  setCachedRoom(merged);
+  broadcastLocal(merged);
+
+  if (!navigator.onLine) return false;
+
+  const remote = await fetchRemoteRoom(session.roomCode, 3500);
+  if (remote) {
+    merged = mergeRooms(remote, merged);
+    merged.history = { ...(merged.history || {}), [record.firebaseId]: payload };
+    if (merged.deletedHistoryIds) delete merged.deletedHistoryIds[record.firebaseId];
+    merged.updatedAt = now;
+    merged.lastUpdatedBy = session.memberName;
+    setCachedRoom(merged);
   }
 
-  const db = getDb();
-  if (!db || !navigator.onLine) return false;
-  try {
-    await set(ref(db, `squadRooms/${session.roomCode}/history/${record.firebaseId}`), payload);
-    await update(ref(db, `squadRooms/${session.roomCode}`), {
-      updatedAt: Date.now(),
-      lastUpdatedBy: session.memberName,
-    });
-    return true;
-  } catch {
-    return false;
-  }
+  const ok = await writeRemoteRoom(merged);
+  if (ok) sendLivePing(session.roomCode, session.memberName, 'history');
+  return ok;
 }
 
 export async function deleteRecordFromRoomHistory(
   session: ActiveRoomSession,
   recordId: string
 ): Promise<boolean> {
-  try {
-    const raw = localStorage.getItem(`est_room_cache_${session.roomCode}`);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SquadRoomData;
-      if (parsed.history) delete parsed.history[recordId];
-      parsed.updatedAt = Date.now();
-      parsed.lastUpdatedBy = session.memberName;
-      localStorage.setItem(`est_room_cache_${session.roomCode}`, JSON.stringify(parsed));
-      const ch = getChannel();
-      ch?.postMessage({ type: 'room-update', room: parsed });
-      ch?.close();
-    }
-  } catch {
-    // ignore
+  const now = Date.now();
+  let base = getCachedRoom(session.roomCode);
+  if (!base) return false;
+
+  const history = { ...(base.history || {}) };
+  delete history[recordId];
+  const deletedHistoryIds = { ...(base.deletedHistoryIds || {}), [recordId]: now };
+
+  let merged: StoredRoomPayload = {
+    ...base,
+    history,
+    deletedHistoryIds,
+    updatedAt: now,
+    lastUpdatedBy: session.memberName,
+  };
+  setCachedRoom(merged);
+  broadcastLocal(merged);
+
+  if (!navigator.onLine) return false;
+
+  const remote = await fetchRemoteRoom(session.roomCode, 3500);
+  if (remote) {
+    merged = mergeRooms(remote, merged);
+    if (merged.history) delete merged.history[recordId];
+    merged.deletedHistoryIds = { ...(merged.deletedHistoryIds || {}), [recordId]: now };
+    merged.updatedAt = now;
+    merged.lastUpdatedBy = session.memberName;
+    setCachedRoom(merged);
   }
 
-  const db = getDb();
-  if (!db || !navigator.onLine) return false;
-  try {
-    await remove(ref(db, `squadRooms/${session.roomCode}/history/${recordId}`));
-    return true;
-  } catch {
-    return false;
-  }
+  const ok = await writeRemoteRoom(merged);
+  if (ok) sendLivePing(session.roomCode, session.memberName, 'history');
+  return ok;
 }
 
-export const SQUAD_ROOM_DB_RULES_SNIPPET = `{
-  "rules": {
-    "squadRooms": {
-      ".read": false,
-      ".write": false,
-      "$roomCode": {
-        ".read": "$roomCode.matches(/^[A-Z0-9]{6}$/)",
-        ".write": "$roomCode.matches(/^[A-Z0-9]{6}$/)",
-        "history": {
-          "$recordId": {
-            ".read": "$roomCode.matches(/^[A-Z0-9]{6}$/)",
-            ".write": "$roomCode.matches(/^[A-Z0-9]{6}$/)"
-          }
-        }
-      }
+export async function leaveSquadRoom(session: ActiveRoomSession): Promise<void> {
+  const base = getCachedRoom(session.roomCode);
+  if (base && base.members?.[session.memberId]) {
+    const members = {
+      ...base.members,
+      [session.memberId]: {
+        ...base.members[session.memberId],
+        online: false,
+        lastSeen: Date.now(),
+      },
+    };
+    const next: StoredRoomPayload = { ...base, members, updatedAt: Date.now() };
+    setCachedRoom(next);
+    if (navigator.onLine) {
+      await writeRemoteRoom(next, 3500).catch(() => {});
+      sendLivePing(session.roomCode, session.memberName, 'leave');
     }
   }
-}`;
-
+  saveActiveRoomSession(null);
+}

@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   Check,
   Copy,
   Crown,
@@ -14,7 +13,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { PointsConfig, SessionDraft, SquadMember, SquadRoomData, TeamProfile } from '../types';
+import type { PointsConfig, SavedRecord, SessionDraft, SquadMember, SquadRoomData, TeamProfile } from '../types';
 import {
   addOrUpdateRoomMember,
   createSquadRoom,
@@ -23,7 +22,6 @@ import {
   leaveSquadRoom,
   normalizeRoomCode,
   removeRoomMember,
-  SQUAD_ROOM_DB_RULES_SNIPPET,
   type ActiveRoomSession,
   type RoomSyncStatus,
 } from '../services/squadRoom';
@@ -38,6 +36,7 @@ interface SquadRoomModalProps {
   activeTeam: TeamProfile;
   draft: SessionDraft;
   pointsConfig: PointsConfig;
+  existingHistory: SavedRecord[];
   onSessionChange: (session: ActiveRoomSession | null, room: SquadRoomData | null, status: RoomSyncStatus) => void;
   onNotify: (type: 'success' | 'error' | 'info' | 'warning', title: string, description?: string) => void;
   onClose: () => void;
@@ -52,6 +51,7 @@ export function SquadRoomModal({
   activeTeam,
   draft,
   pointsConfig,
+  existingHistory,
   onSessionChange,
   onNotify,
   onClose,
@@ -61,7 +61,6 @@ export function SquadRoomModal({
   const [error, setError] = useState('');
   const [copiedKey, setCopiedKey] = useState<string>('');
 
-  // Create form state (4 or 5 members total)
   const [squadName, setSquadName] = useState(activeTeam.name || '');
   const [captainName, setCaptainName] = useState(
     activeTeam.players[0] && !/^Player \d+$/i.test(activeTeam.players[0]) ? activeTeam.players[0] : ''
@@ -74,11 +73,8 @@ export function SquadRoomModal({
     return base.map((m) => (/^Player \d+$/i.test(m) ? '' : m));
   });
 
-  // Join form state
   const [joinCode, setJoinCode] = useState(initialJoinCode);
   const [joinName, setJoinName] = useState('');
-
-  // Add member inside live room
   const [newMemberName, setNewMemberName] = useState('');
 
   useEffect(() => {
@@ -117,16 +113,15 @@ export function SquadRoomModal({
         memberNames: extraMembers,
         draft,
         pointsConfig,
+        initialHistory: existingHistory,
       });
       onSessionChange(res.session, res.room, res.status);
       onNotify(
         res.status === 'live' ? 'success' : 'warning',
-        `Room ${res.session.roomCode} created!`,
+        `Room ${res.session.roomCode} ready!`,
         res.status === 'live'
-          ? 'Share this code with your squad so everyone can watch & edit live.'
-          : res.status === 'permission-blocked'
-          ? 'Created locally — update Firebase rules to sync across phones.'
-          : 'Created locally — connect online for multi-phone sync.'
+          ? 'Share this code — teammates just download the app and enter it!'
+          : 'Saved on device — connect to internet to share across phones.'
       );
     } catch (err) {
       setError((err as Error)?.message || 'Could not create squad room.');
@@ -147,7 +142,7 @@ export function SquadRoomModal({
         return;
       }
       onSessionChange(res.session, res.room, res.status);
-      onNotify('success', `Joined ${res.room.squadName}`, `Connected to room ${res.session.roomCode}`);
+      onNotify('success', `Connected to ${res.room.squadName}`, `Room ${res.session.roomCode} is live!`);
     } catch (err) {
       setError((err as Error)?.message || 'Could not join squad room.');
     } finally {
@@ -159,7 +154,7 @@ export function SquadRoomModal({
     if (!activeSession) return;
     await leaveSquadRoom(activeSession);
     onSessionChange(null, null, 'local-only');
-    onNotify('info', 'Left squad room', 'Your current scores stay saved on this device.');
+    onNotify('info', 'Left squad room', 'Your scores stay saved on this device.');
   }
 
   async function handleAddMember(e: React.FormEvent) {
@@ -196,7 +191,7 @@ export function SquadRoomModal({
   const inviteLink = activeSession ? getInviteLink(activeSession.roomCode) : '';
   const whatsappUrl = activeSession
     ? `https://wa.me/?text=${encodeURIComponent(
-        `Join our live Esports Score Tracker room!\nSquad: ${roomData?.squadName || 'Our Squad'}\nRoom Code: ${activeSession.roomCode}\nLink: ${inviteLink}`
+        `Join our live Esports Score Tracker room!\nSquad: ${roomData?.squadName || 'Our Squad'}\nRoom Code: ${activeSession.roomCode}\nJust open the app → Squad Room → Join with Code!`
       )}`
     : '';
 
@@ -224,8 +219,8 @@ export function SquadRoomModal({
               </h2>
               <p className="text-xs text-[#a3a3a3]">
                 {activeSession
-                  ? 'Everyone in this room watches & edits live'
-                  : 'Add 4–5 members • Share one room code • No login needed'}
+                  ? 'Live scores & permanent history • Works on any phone'
+                  : 'Zero setup • No login • Share one 6-char code'}
               </p>
             </div>
           </div>
@@ -253,12 +248,12 @@ export function SquadRoomModal({
                   />
                   <span className={syncStatus === 'live' ? 'text-[#00ffcc]' : 'text-amber-300'}>
                     {syncStatus === 'live'
-                      ? `LIVE • ${onlineCount}/${membersList.length} Active`
-                      : syncStatus === 'permission-blocked'
-                      ? 'Firebase Rules Required for Multi-Phone Sync'
+                      ? `LIVE ACROSS PHONES • ${onlineCount}/${membersList.length} Active`
                       : syncStatus === 'connecting'
-                      ? 'Connecting…'
-                      : 'Local Room (Same Device)'}
+                      ? 'Connecting Live Sync…'
+                      : syncStatus === 'offline'
+                      ? 'Offline — Will Sync When Online'
+                      : 'Local Mode (Check Internet)'}
                   </span>
                 </div>
 
@@ -269,20 +264,23 @@ export function SquadRoomModal({
                   <div className="text-4xl font-black tracking-[0.28em] text-[#00ffcc] glow-text mt-1 select-all">
                     {activeSession.roomCode}
                   </div>
+                  <div className="text-[11px] text-neutral-400 mt-1">
+                    Teammates just open the app → <strong>Room</strong> → <strong>Join</strong> with this code!
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap gap-2 justify-center">
                   <button
                     type="button"
                     onClick={() => copyText(activeSession.roomCode, 'code', 'Room code')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/40 hover:bg-black/60 border border-white/15 text-xs font-bold text-white cursor-pointer"
+                    className="squash-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/40 hover:bg-black/60 border border-white/15 text-xs font-bold text-white cursor-pointer"
                   >
                     {copiedKey === 'code' ? <Check className="w-3.5 h-3.5 text-[#00ffcc]" /> : <Copy className="w-3.5 h-3.5 text-[#00ffcc]" />}
                     Copy Code
                   </button>
                   <button
                     type="button"
-                    onClick={() => copyText(inviteLink, 'link', 'Invite link')}
+                    onClick={() => copyText(inviteLink, 'link', 'Live link')}
                     className="squash-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/40 hover:bg-black/60 border border-white/15 text-xs font-bold text-white cursor-pointer"
                   >
                     {copiedKey === 'link' ? <Check className="w-3.5 h-3.5 text-[#00ffcc]" /> : <Link2 className="w-3.5 h-3.5 text-[#00ffcc]" />}
@@ -313,26 +311,6 @@ export function SquadRoomModal({
                   </a>
                 </div>
               </div>
-
-              {/* Firebase rules warning helper if blocked */}
-              {syncStatus === 'permission-blocked' && (
-                <div className="rounded-xl bg-amber-500/10 border border-amber-400/35 p-3.5 space-y-2 text-xs text-amber-200">
-                  <div className="flex items-start gap-2 font-semibold">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>
-                      To connect teammates across different phones, paste these rules once in{' '}
-                      <strong>Firebase Console → Realtime Database → Rules → Publish</strong>.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText(SQUAD_ROOM_DB_RULES_SNIPPET, 'rules', 'Database rules')}
-                    className="px-3 py-1.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/40 text-amber-100 font-bold cursor-pointer inline-flex items-center gap-1.5"
-                  >
-                    <Copy className="w-3.5 h-3.5" /> Copy Firebase Rules JSON
-                  </button>
-                </div>
-              )}
 
               {/* Squad Members (up to 5) */}
               <div className="space-y-2.5">
@@ -397,7 +375,7 @@ export function SquadRoomModal({
                     />
                     <button
                       type="submit"
-                      className="px-3 py-2 rounded-xl bg-[#00ffcc]/15 hover:bg-[#00ffcc] border border-[#00ffcc]/40 text-[#00ffcc] hover:text-black text-xs font-bold uppercase inline-flex items-center gap-1 cursor-pointer transition"
+                      className="squash-btn px-3 py-2 rounded-xl bg-[#00ffcc]/15 hover:bg-[#00ffcc] border border-[#00ffcc]/40 text-[#00ffcc] hover:text-black text-xs font-bold uppercase inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" /> Add
                     </button>
@@ -408,7 +386,7 @@ export function SquadRoomModal({
               <button
                 type="button"
                 onClick={handleLeave}
-                className="w-full py-2.5 rounded-xl bg-red-500/10 hover:bg-red-500 border border-red-500/30 text-red-300 hover:text-white text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+                className="squash-btn w-full py-2.5 rounded-xl bg-red-500/10 hover:bg-red-500 border border-red-500/30 text-red-300 hover:text-white text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 Leave Squad Room
@@ -416,7 +394,6 @@ export function SquadRoomModal({
             </>
           ) : (
             <>
-              {/* Create / Join gliding pill switcher */}
               <SlidingTabs<'create' | 'join'>
                 variant="pill"
                 value={mode}
@@ -518,7 +495,7 @@ export function SquadRoomModal({
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full py-3 rounded-xl bg-[#00ffcc] hover:bg-[#33ffd6] text-black text-sm font-black uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-50"
+                    className="squash-btn w-full py-3 rounded-xl bg-[#00ffcc] hover:bg-[#33ffd6] text-black text-sm font-black uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
                     {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Radio className="w-4 h-4" />}
                     Create Live Squad Room
@@ -536,7 +513,7 @@ export function SquadRoomModal({
                       maxLength={6}
                       value={joinCode}
                       onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
-                      placeholder="e.g. K7M4P9"
+                      placeholder="e.g. EWPX26"
                       className="w-full px-3 py-3 bg-[#1a1a1a] border border-[#00ffcc]/40 rounded-xl text-center text-2xl font-black tracking-[0.3em] uppercase text-[#00ffcc]"
                     />
                   </div>
@@ -564,7 +541,7 @@ export function SquadRoomModal({
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full py-3 rounded-xl bg-[#00ffcc] hover:bg-[#33ffd6] text-black text-sm font-black uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-50"
+                    className="squash-btn w-full py-3 rounded-xl bg-[#00ffcc] hover:bg-[#33ffd6] text-black text-sm font-black uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
                     {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Users className="w-4 h-4" />}
                     Join Live Room
