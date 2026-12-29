@@ -16,9 +16,9 @@ export function isVisionApiConfigured(): boolean {
 export const visionOcrProvider: OcrProvider = {
   id: 'vision',
   label: 'AI Vision Proxy',
-  async scan(file: File | Blob, onProgress?: (progress: ScanProgress) => void): Promise<OcrResult> {
+  async scan(file: File | Blob, onProgress?: (progress: ScanProgress) => void, options?: import('./types').OcrScanOptions): Promise<OcrResult> {
     if (!isVisionApiConfigured()) {
-      return tesseractOcrProvider.scan(file, onProgress);
+      return tesseractOcrProvider.scan(file, onProgress, options);
     }
 
     onProgress?.({ stage: 'preparing', percent: 15, message: 'Preparing image for AI Vision…' });

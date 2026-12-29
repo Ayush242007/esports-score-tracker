@@ -1,5 +1,13 @@
 {
   "rules": {
+    "squadRooms": {
+      ".read": false,
+      ".write": false,
+      "$roomCode": {
+        ".read": "$roomCode.matches(/^[A-Z0-9]{6}$/)",
+        ".write": "$roomCode.matches(/^[A-Z0-9]{6}$/)"
+      }
+    },
     "users": {
       "$uid": {
         ".read": "auth != null && auth.uid == $uid",

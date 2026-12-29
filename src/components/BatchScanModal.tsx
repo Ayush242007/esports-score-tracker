@@ -100,11 +100,15 @@ export function BatchScanModal({
       );
 
       try {
-        const res = await provider.scan(file, (p) => {
-          setRows((prev) =>
-            prev.map((r, idx) => (idx === i ? { ...r, progress: p.percent } : r))
-          );
-        });
+        const res = await provider.scan(
+          file,
+          (p) => {
+            setRows((prev) =>
+              prev.map((r, idx) => (idx === i ? { ...r, progress: p.percent } : r))
+            );
+          },
+          { memberNames: activeTeam.players }
+        );
 
         let duplicateWarning: string | undefined;
         if (seenHashes.has(res.imageHash)) {

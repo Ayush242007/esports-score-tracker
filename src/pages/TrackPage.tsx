@@ -148,7 +148,9 @@ export function TrackPage({
 
       try {
         const provider = getOcrProvider(settings.ocrEngine);
-        const result = await provider.scan(file, setScanProgress);
+        const result = await provider.scan(file, setScanProgress, {
+          memberNames: activeTeam.players,
+        });
 
         // Duplicate image hash check across current draft matches
         let duplicateOfMatch: number | undefined;
@@ -550,6 +552,9 @@ export function TrackPage({
                           }`}
                         >
                           {pendingConfirm.result.confidence}% confidence
+                          {pendingConfirm.result.lobbySize && pendingConfirm.result.placement > 0
+                            ? ` • #${pendingConfirm.result.placement}/${pendingConfirm.result.lobbySize}`
+                            : ''}
                         </span>
                       </div>
                       <p className="text-[11px] text-neutral-300 mt-0.5">

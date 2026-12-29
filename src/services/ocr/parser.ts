@@ -2,6 +2,7 @@ import type { ExtractedPlayer, OcrConfidence } from './types';
 
 export interface ParsedOcrScore {
   placement: number;
+  lobbySize?: number;
   kills: number;
   players: ExtractedPlayer[];
   confidence: number;
@@ -13,9 +14,11 @@ const NOISE_WORDS = new Set([
   'booyah', 'rank', 'kills', 'kill', 'eliminations', 'elimination', 'elim', 'elims',
   'damage', 'dmg', 'score', 'total', 'team', 'squad', 'player', 'players', 'name',
   'match', 'round', 'result', 'results', 'victory', 'defeat', 'eliminated', 'time',
-  'survived', 'survival', 'headshot', 'headshots', 'revives', 'assists', 'place',
-  'position', 'classic', 'ranked', 'bermuda', 'purgatory', 'kalahari', 'alpine', 'nexterra',
-  'free', 'fire', 'back', 'next', 'share', 'report', 'like', 'likes', 'mvp',
+  'survived', 'survival', 'headshot', 'headshots', 'revives', 'revival', 'assists',
+  'place', 'position', 'classic', 'ranked', 'br-ranked', 'bermuda', 'purgatory',
+  'kalahari', 'alpine', 'nexterra', 'free', 'fire', 'back', 'next', 'share',
+  'report', 'like', 'likes', 'mvp', 'rating', 'waiting', 'ready', 'lobby',
+  'suggestions', 'gold', 'medal', 'surpassed', 'knockdown', 'streak',
 ]);
 
 function clampPlacement(val: number): number {
@@ -33,22 +36,45 @@ function cleanOcrText(raw: string): string {
     .replace(/\u00a0/g, ' ');
 }
 
-function extractPlacement(text: string): { value: number; score: number } {
-  const upper = text.toUpperCase();
+/**
+ * Parses Free Fire placement strings including:
+ * - "#1/15", "#3/16", "#2 / 12", "1/15", "#12/20", "#4/48"
+ * - "BOOYAH!", "B00YAH"
+ * - "RANK #3", "PLACE 4", "TOP 2", "1st", "2nd", "3rd"
+ */
+export function parsePlacementBadge(text: string): {
+  value: number;
+  lobbySize?: number;
+  score: number;
+} {
+  const upper = text.toUpperCase().replace(/\s+/g, ' ').trim();
 
-  // 1. BOOYAH! variants (OCR often reads O as 0)
+  // 1. Free Fire BR-Ranked / Custom Room format: "#1/15", "1 / 15", "#3/12", "#4/48"
+  const slashMatch = upper.match(/#?\s*(1[0-2]|[1-9])\s*\/\s*(1[2-9]|[2-5][0-9])\b/);
+  if (slashMatch) {
+    return {
+      value: clampPlacement(Number(slashMatch[1])),
+      lobbySize: Number(slashMatch[2]),
+      score: 96,
+    };
+  }
+
+  // Handle slight OCR misread of "/" as "7" or "l" or "I" when followed by 12..50 (e.g. "#1I15")
+  const slashFuzzy = upper.match(/#\s*(1[0-2]|[1-9])\s*[IL1|]\s*(1[2-9]|2[0-9]|48|50)\b/);
+  if (slashFuzzy) {
+    return {
+      value: clampPlacement(Number(slashFuzzy[1])),
+      lobbySize: Number(slashFuzzy[2]),
+      score: 84,
+    };
+  }
+
+  // 2. BOOYAH! variants (OCR often reads O as 0)
   if (/\bB[O0]{2}Y[A4]H\b/.test(upper) || /\bBOOYAH\b/.test(upper) || /\bV[I1]CT[O0]RY\b/.test(upper)) {
-    // Make sure it isn't actually "#2 / 12" with some stray word
-    const explicitNonFirst = upper.match(/(?:#|RANK|PLACE|POS)\s*[:\-]?\s*([2-9]|1[0-2])\s*(?:\/\s*12|\b)/);
+    const explicitNonFirst = upper.match(/(?:#|RANK|PLACE|POS)\s*[:\-]?\s*([2-9]|1[0-2])(?:\s*\/\s*\d{2}|\b)/);
     if (!explicitNonFirst) {
       return { value: 1, score: 92 };
     }
-  }
-
-  // 2. "#3 / 12" or "3/12"
-  const slashMatch = upper.match(/#?\s*(1[0-2]|[1-9])\s*\/\s*12\b/);
-  if (slashMatch) {
-    return { value: clampPlacement(Number(slashMatch[1])), score: 94 };
   }
 
   // 3. "RANK #3", "RANK: 3", "PLACE 4", "POSITION 5", "TOP 2", "ELIMINATED #6"
@@ -59,8 +85,8 @@ function extractPlacement(text: string): { value: number; score: number } {
     return { value: clampPlacement(Number(rankLabelMatch[1])), score: 86 };
   }
 
-  // 4. Standalone "#3" or "#11"
-  const hashMatch = upper.match(/(?:^|[\s(])#\s*(1[0-2]|[1-9])\b/);
+  // 4. Standalone "#3" or "#11" (must NOT be attached to letters like "#YOGIT" or "#NE")
+  const hashMatch = upper.match(/(?:^|[\s(])#\s*(1[0-2]|[1-9])(?=$|[\s)/])/);
   if (hashMatch) {
     return { value: clampPlacement(Number(hashMatch[1])), score: 80 };
   }
@@ -71,7 +97,6 @@ function extractPlacement(text: string): { value: number; score: number } {
     return { value: clampPlacement(Number(ordMatch[1])), score: 74 };
   }
 
-  // 6. "#1/50" or "RANK 4/48" fallback scaled? Avoid guessing wrong — only accept <= 12
   return { value: 0, score: 0 };
 }
 
@@ -81,26 +106,28 @@ function extractPlayerRows(text: string): ExtractedPlayer[] {
   const seenNames = new Set<string>();
 
   for (const line of lines) {
-    // Skip summary/total lines
-    if (/\b(total|team|squad|placement|rank|booyah|eliminated|lobby|damage\s+dealt)\b/i.test(line)) {
+    if (/\b(total|team|squad|placement|rank|booyah|eliminated|lobby|damage\s+dealt|surpassed)\b/i.test(line)) {
       continue;
     }
 
     // Match rows like:
-    // "RexOP 6 2450" or "1. Nova 4" or "Ghost | 3 Kills" or "Blaze: 5"
+    // "#YOGIT 24 7 9266 2 16'09"
+    // "DRS.RAGHAV- 10 4 5615"
+    // "RexOP 6 2450"
+    // "1. Nova 4"
     const m = line.match(
-      /^(?:\d{1,2}[.)]\s*)?([A-Za-z][A-Za-z0-9_.\-]{1,18})\s+(?:[:\-]?\s*)?(?:KILLS?\s*[:\-]?\s*)?(\d{1,2})(?:\s+(?:\d{2,5}|KILLS?|ELIMS?|DMG).*)?$/i
+      /^(?:\d{1,2}[.)]\s*)?([#A-Za-z][A-Za-z0-9_.\-~#]{1,20})\s+(?:[:\-]?\s*)?(?:KILLS?\s*[:\-]?\s*)?(\d{1,2})(?:\s+(?:\d{1,5}|KILLS?|ELIMS?|DMG).*)?$/i
     );
     if (!m) continue;
 
     const name = m[1].trim();
     const kills = Number(m[2]);
-    const lower = name.toLowerCase();
+    const lower = name.toLowerCase().replace(/^#/, '');
 
     if (NOISE_WORDS.has(lower)) continue;
     if (seenNames.has(lower)) continue;
-    if (!Number.isFinite(kills) || kills < 0 || kills > 25) continue;
-    if (name.length < 2) continue;
+    if (!Number.isFinite(kills) || kills < 0 || kills > 45) continue;
+    if (lower.length < 2) continue;
 
     seenNames.add(lower);
     players.push({ name, kills });
@@ -119,7 +146,7 @@ function extractKills(text: string, players: ExtractedPlayer[]): { value: number
   );
   if (totalKillMatch) {
     const val = Number(totalKillMatch[1]);
-    if (val >= 0 && val <= 48) return { value: val, score: 94 };
+    if (val >= 0 && val <= 99) return { value: val, score: 94 };
   }
 
   // 2. "KILLS: 14" / "ELIMINATIONS: 14" / "ELIMS 12"
@@ -128,7 +155,7 @@ function extractKills(text: string, players: ExtractedPlayer[]): { value: number
   );
   if (labelFirstMatch) {
     const val = Number(labelFirstMatch[1]);
-    if (val >= 0 && val <= 48) return { value: val, score: 85 };
+    if (val >= 0 && val <= 99) return { value: val, score: 85 };
   }
 
   // 3. "14 KILLS" / "14 ELIMINATIONS"
@@ -137,14 +164,14 @@ function extractKills(text: string, players: ExtractedPlayer[]): { value: number
   );
   if (valueFirstMatch) {
     const val = Number(valueFirstMatch[1]);
-    if (val >= 0 && val <= 48) return { value: val, score: 85 };
+    if (val >= 0 && val <= 99) return { value: val, score: 85 };
   }
 
   // 4. Sum of detected per-player rows
   if (players.length >= 2) {
     const sum = players.reduce((acc, p) => acc + p.kills, 0);
-    if (sum >= 0 && sum <= 48) {
-      return { value: sum, score: 76 };
+    if (sum >= 0 && sum <= 99) {
+      return { value: sum, score: 78 };
     }
   }
 
@@ -152,18 +179,17 @@ function extractKills(text: string, players: ExtractedPlayer[]): { value: number
 }
 
 /**
- * Pure, unit-tested parser that extracts Free Fire placement, kills,
- * and optional per-player kill rows from raw OCR text.
+ * Pure, unit-tested parser that extracts Free Fire placement (#1/15, #3/12, BOOYAH),
+ * total kills (explicit label OR sum of K-column player rows), and player names/kills.
  */
 export function parseMatchOcrText(rawText: string): ParsedOcrScore {
   const cleaned = cleanOcrText(rawText || '');
   const warnings: string[] = [];
 
-  const placementRes = extractPlacement(cleaned);
+  const placementRes = parsePlacementBadge(cleaned);
   const players = extractPlayerRows(cleaned);
   const killsRes = extractKills(cleaned, players);
 
-  // If explicit total kills differs heavily from player sum, prefer explicit but warn user
   const playerSum = players.reduce((acc, p) => acc + p.kills, 0);
   if (players.length >= 2 && killsRes.score >= 85 && Math.abs(playerSum - killsRes.value) > 0) {
     warnings.push(
@@ -190,6 +216,7 @@ export function parseMatchOcrText(rawText: string): ParsedOcrScore {
 
   return {
     placement: placementRes.value,
+    lobbySize: placementRes.lobbySize,
     kills: killsRes.value,
     players,
     confidence,

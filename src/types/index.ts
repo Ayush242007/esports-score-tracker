@@ -148,3 +148,24 @@ export interface ToastMessage {
 }
 
 export type NavTab = 'track' | 'history' | 'stats' | 'board' | 'settings';
+
+export interface SquadMember {
+  id: string;
+  name: string;
+  role: 'captain' | 'member';
+  online?: boolean;
+  lastSeen?: number;
+}
+
+export interface SquadRoomData {
+  roomCode: string;
+  squadName: string;
+  squadTag?: string;
+  createdAt: number;
+  updatedAt: number;
+  lastUpdatedBy: string;
+  pointsConfig: PointsConfig;
+  draft: SessionDraft;
+  members: Record<string, SquadMember>; // up to 5 members
+}
+
