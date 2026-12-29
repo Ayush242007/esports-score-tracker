@@ -176,7 +176,7 @@ export function HistoryPage({
           const SourceIcon =
             rec.source === 'cloud' ? Cloud : rec.source === 'legacy' ? Database : HardDrive;
           const sourceLabel =
-            rec.source === 'cloud' ? 'Cloud' : rec.source === 'legacy' ? 'Legacy' : 'Local';
+            rec.source === 'cloud' ? 'Cloud' : rec.source === 'legacy' ? 'Legacy' : 'Saved';
 
           return (
             <div

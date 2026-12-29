@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   BarChart3,
   Calculator,
   History as HistoryIcon,
-  LogIn,
   Settings,
   Trophy,
-  Wifi,
   WifiOff,
 } from 'lucide-react';
 import type {
@@ -34,36 +31,17 @@ import {
   clearDraft,
   loadDraft,
   loadLocalRecords,
-  loadPendingSyncQueue,
   loadSettings,
   loadTeams,
   saveDraft,
   saveLocalRecords,
-  savePendingSyncQueue,
   saveSettings,
   saveTeams,
 } from './services/storage';
-import {
-  deleteRecordFromCloud,
-  getFirebaseErrorMessage,
-  logoutUser,
-  restoreRecordToCloud,
-  saveRecordToCloud,
-  saveSettingsToCloud,
-  saveTeamsToCloud,
-  subscribeLegacyRecords,
-  subscribeToAuth,
-  subscribeUserRecords,
-  subscribeUserSettings,
-  subscribeUserTeams,
-  trackEvent,
-  uploadProofScreenshot,
-} from './services/firebase';
 import { TeamAvatar } from './components/TeamAvatar';
 import { ToastContainer } from './components/ToastContainer';
 import { ConfirmModal } from './components/ConfirmModal';
 import { ProofLightbox } from './components/ProofLightbox';
-import { AuthModal } from './components/AuthModal';
 import type { BatchRow } from './components/BatchScanModal';
 import { TrackPage } from './pages/TrackPage';
 import { HistoryPage } from './pages/HistoryPage';
@@ -90,7 +68,6 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Calculator }> =
 
 export function App() {
   const [tab, setTab] = useState<NavTab>('track');
-  const [user, setUser] = useState<User | null>(null);
   const [online, setOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -100,16 +77,10 @@ export function App() {
   const [draft, setDraft] = useState<SessionDraft>(() =>
     loadDraft(settings.pointsConfig.matchCount, settings.activeTeamId)
   );
-
-  const [cloudRecords, setCloudRecords] = useState<SavedRecord[]>([]);
-  const [legacyRecords, setLegacyRecords] = useState<SavedRecord[]>([]);
-  const [localRecords, setLocalRecords] = useState<SavedRecord[]>(() => loadLocalRecords());
-  const [pendingQueue, setPendingQueue] = useState<SavedRecord[]>(() => loadPendingSyncQueue());
-  const [historyLoading, setHistoryLoading] = useState<boolean>(false);
+  const [records, setRecords] = useState<SavedRecord[]>(() => loadLocalRecords());
   const [saving, setSaving] = useState<boolean>(false);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [authOpen, setAuthOpen] = useState(false);
   const [proofView, setProofView] = useState<{ url?: string; title?: string }>({});
   const [confirmState, setConfirmState] = useState<ConfirmState>({
     open: false,
@@ -146,37 +117,22 @@ export function App() {
     playTapSound(soundRef.current, tone);
   }, []);
 
-  const requestConfirm = useCallback(
-    (opts: Omit<ConfirmState, 'open'>) => {
-      setConfirmState({ ...opts, open: true });
-    },
-    []
-  );
-
-  // Track app open once
-  useEffect(() => {
-    trackEvent('app_opened', { app_name: 'Esports_Score_Tracker' });
+  const requestConfirm = useCallback((opts: Omit<ConfirmState, 'open'>) => {
+    setConfirmState({ ...opts, open: true });
   }, []);
 
-  // Online / offline status listeners
   useEffect(() => {
-    const goOnline = () => {
-      setOnline(true);
-      notify('success', 'Back online', 'Cloud sync is ready.');
-    };
-    const goOffline = () => {
-      setOnline(false);
-      notify('warning', 'You are offline', 'Scores will keep autosaving locally.');
-    };
+    const goOnline = () => setOnline(true);
+    const goOffline = () => setOnline(false);
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
     return () => {
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
     };
-  }, [notify]);
+  }, []);
 
-  // Autosave draft, settings, teams, localRecords, pendingQueue
+  // Autosave everything directly on this device (no account / device sync needed)
   useEffect(() => {
     saveDraft(draft);
   }, [draft]);
@@ -190,113 +146,25 @@ export function App() {
   }, [teams]);
 
   useEffect(() => {
-    saveLocalRecords(localRecords);
-  }, [localRecords]);
+    saveLocalRecords(records);
+  }, [records]);
 
-  useEffect(() => {
-    savePendingSyncQueue(pendingQueue);
-  }, [pendingQueue]);
-
-  // Subscribe to Firebase Auth
-  useEffect(() => {
-    return subscribeToAuth((u) => {
-      setUser(u);
-    });
-  }, []);
-
-  // Subscribe to legacy `/matches` node for backward compatibility with existing history
-  useEffect(() => {
-    return subscribeLegacyRecords((list) => {
-      setLegacyRecords(list);
-    });
-  }, []);
-
-  // Subscribe to signed-in user's private RTDB node
-  useEffect(() => {
-    if (!user) {
-      setCloudRecords([]);
-      setHistoryLoading(false);
-      return;
-    }
-
-    setHistoryLoading(true);
-    const unsubRecords = subscribeUserRecords(
-      user.uid,
-      (list) => {
-        setCloudRecords(list);
-        setHistoryLoading(false);
-      },
-      (err) => {
-        setHistoryLoading(false);
-        notify('warning', 'Cloud history paused', getFirebaseErrorMessage(err));
-      }
-    );
-
-    const unsubTeams = subscribeUserTeams(user.uid, (remoteTeams) => {
-      setTeams(remoteTeams);
-    });
-
-    const unsubSettings = subscribeUserSettings(user.uid, (remoteSettings) => {
-      setSettings((prev) => ({
-        ...prev,
-        ...remoteSettings,
-        pointsConfig: remoteSettings.pointsConfig ?? prev.pointsConfig,
-      }));
-    });
-
-    return () => {
-      unsubRecords();
-      unsubTeams();
-      unsubSettings();
-    };
-  }, [user, notify]);
-
-  // Combined history (deduped by id+source, newest first)
-  const combinedHistory = useMemo(() => {
-    const merged: SavedRecord[] = [];
-    if (user) {
-      merged.push(...cloudRecords, ...localRecords, ...legacyRecords);
-    } else {
-      merged.push(...localRecords, ...legacyRecords);
-    }
-    return merged.sort((a, b) => (b.id || 0) - (a.id || 0));
-  }, [user, cloudRecords, localRecords, legacyRecords]);
+  const sortedRecords = useMemo(
+    () => [...records].sort((a, b) => (b.id || 0) - (a.id || 0)),
+    [records]
+  );
 
   const activeTeam = useMemo<TeamProfile>(() => {
     return teams.find((t) => t.id === settings.activeTeamId) || teams[0] || createDefaultTeam();
   }, [teams, settings.activeTeamId]);
+
+  const displayTeamName = activeTeam.name.trim() || 'Your Squad';
 
   const totals = useMemo(
     () => calculateSessionTotals(draft.matches, settings.pointsConfig),
     [draft.matches, settings.pointsConfig]
   );
 
-  // Flush pending offline queue when online + signed in
-  const flushSyncQueue = useCallback(async () => {
-    if (!user || !online || pendingQueue.length === 0) return;
-    let syncedCount = 0;
-    const remaining: SavedRecord[] = [];
-    for (const rec of pendingQueue) {
-      try {
-        await saveRecordToCloud(user.uid, rec);
-        syncedCount += 1;
-      } catch {
-        remaining.push(rec);
-      }
-    }
-    setPendingQueue(remaining);
-    if (syncedCount > 0) {
-      notify('success', `Synced ${syncedCount} queued ${syncedCount === 1 ? 'record' : 'records'}`);
-    }
-  }, [user, online, pendingQueue, notify]);
-
-  useEffect(() => {
-    if (user && online && pendingQueue.length > 0) {
-      flushSyncQueue();
-    }
-  }, [user, online, pendingQueue.length, flushSyncQueue]);
-
-  // Handlers
   function handleUpdateDraft(patch: Partial<SessionDraft>) {
     setDraft((prev) => ({ ...prev, ...patch }));
   }
@@ -318,21 +186,16 @@ export function App() {
     });
   }
 
-  async function handleApplyBatch(rows: BatchRow[]) {
+  function handleApplyBatch(rows: BatchRow[]) {
     const nextMatches = { ...draft.matches };
     for (const row of rows) {
       let proof = nextMatches[row.matchNumber]?.proof;
       if (row.thumbnailDataUrl) {
-        const stored = await uploadProofScreenshot(
-          user?.uid ?? null,
-          row.imageHash || `${Date.now()}-${row.matchNumber}`,
-          row.thumbnailDataUrl
-        );
         proof = {
-          url: stored.url,
+          url: row.thumbnailDataUrl,
           hash: row.imageHash,
           fileName: row.fileName,
-          storedAs: stored.storedAs,
+          storedAs: 'inline',
           uploadedAt: Date.now(),
         };
       }
@@ -358,6 +221,7 @@ export function App() {
     tapSound();
     setSaving(true);
     const now = new Date();
+    const savedTeamName = activeTeam.name.trim() || 'Unnamed Squad';
     const record: SavedRecord = {
       firebaseId: `local-${Date.now()}`,
       id: now.getTime(),
@@ -366,7 +230,7 @@ export function App() {
       sessionDate: draft.sessionDate,
       lobbyTime: draft.lobbyTime,
       teamId: activeTeam.id,
-      teamName: activeTeam.name.trim() || 'My Squad',
+      teamName: savedTeamName,
       teamTag: activeTeam.tag,
       teamLogo: activeTeam.logoUrl,
       total: totals.grandTotal,
@@ -379,50 +243,21 @@ export function App() {
         placementPoints: { ...settings.pointsConfig.placementPoints },
       },
       matches: JSON.parse(JSON.stringify(draft.matches)),
-      source: user && online ? 'cloud' : 'local',
-      ownerUid: user?.uid,
-      synced: Boolean(user && online),
+      source: 'local',
+      synced: false,
       updatedAt: now.getTime(),
     };
 
-    try {
-      if (user && online) {
-        await saveRecordToCloud(user.uid, record);
-        tapSound('success');
-        notify('success', 'Synced to your cloud!', `${record.teamName} — ${record.total} pts saved.`);
-      } else if (user && !online) {
-        setLocalRecords((prev) => [record, ...prev]);
-        setPendingQueue((prev) => [record, ...prev]);
-        tapSound('warn');
-        notify(
-          'warning',
-          'Saved locally (offline)',
-          'Will sync to your account automatically when back online.'
-        );
-      } else {
-        setLocalRecords((prev) => [record, ...prev]);
-        tapSound('success');
-        notify(
-          'success',
-          'Saved locally (Guest Mode)',
-          'Sign in anytime to sync across devices.'
-        );
-      }
-    } catch (err) {
-      // Fallback to local save so data is NEVER lost
-      const fallbackRec: SavedRecord = { ...record, source: 'local', synced: false };
-      setLocalRecords((prev) => [fallbackRec, ...prev]);
-      if (user) setPendingQueue((prev) => [fallbackRec, ...prev]);
-      notify('warning', 'Saved locally instead', getFirebaseErrorMessage(err));
-    } finally {
-      setSaving(false);
-    }
+    setRecords((prev) => [record, ...prev]);
+    setSaving(false);
+    tapSound('success');
+    notify('success', 'Session saved!', `${savedTeamName} — ${record.total} pts saved on this device.`);
   }
 
   function handleResetSession() {
     const fresh = clearDraft(settings.pointsConfig.matchCount, activeTeam.id);
     setDraft(fresh);
-    tapSound('info' as 'tap');
+    tapSound('tap');
     notify('info', 'Session reset', 'Ready for a fresh set of matches.');
   }
 
@@ -457,44 +292,26 @@ export function App() {
     notify('success', 'Loaded into tracker', `${record.teamName} — ${record.total} pts`);
   }
 
-  async function handleDeleteRecord(record: SavedRecord) {
+  function handleDeleteRecord(record: SavedRecord) {
     tapSound('warn');
-    if (record.source === 'local') {
-      setLocalRecords((prev) => prev.filter((r) => r.firebaseId !== record.firebaseId));
-    } else {
-      try {
-        await deleteRecordFromCloud(user?.uid ?? null, record);
-      } catch (err) {
-        notify('error', 'Could not delete record', getFirebaseErrorMessage(err));
-        return;
-      }
-    }
-
+    setRecords((prev) => prev.filter((r) => r.firebaseId !== record.firebaseId));
     notify('info', 'Record deleted', `${record.teamName} — ${record.sessionName}`, {
       actionLabel: 'Undo',
       duration: 7000,
-      onAction: async () => {
-        if (record.source === 'local') {
-          setLocalRecords((prev) => [record, ...prev]);
-        } else {
-          await restoreRecordToCloud(user?.uid ?? null, record).catch(() => {});
-        }
+      onAction: () => {
+        setRecords((prev) => [record, ...prev]);
         notify('success', 'Record restored');
       },
     });
   }
 
   function handleUpdateTeam(updated: TeamProfile) {
-    const next = teams.map((t) => (t.id === updated.id ? updated : t));
-    setTeams(next);
-    if (user && online) {
-      saveTeamsToCloud(user.uid, next).catch(() => {});
-    }
+    setTeams((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
   }
 
   function handleCreateTeam(name: string) {
     const now = Date.now();
-    const tag = name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase() || 'TM';
+    const tag = name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase() || 'SQ';
     const created: TeamProfile = {
       id: `team-${now}`,
       name,
@@ -504,27 +321,17 @@ export function App() {
       createdAt: now,
       updatedAt: now,
     };
-    const next = [...teams, created];
-    setTeams(next);
-    const nextSettings = { ...settings, activeTeamId: created.id };
-    setSettings(nextSettings);
-    if (user && online) {
-      saveTeamsToCloud(user.uid, next).catch(() => {});
-      saveSettingsToCloud(user.uid, nextSettings).catch(() => {});
-    }
+    setTeams((prev) => [...prev, created]);
+    setSettings((prev) => ({ ...prev, activeTeamId: created.id }));
     tapSound('success');
     notify('success', `Switched to ${name}`);
   }
 
   function handleSwitchTeam(teamId: string) {
-    const nextSettings = { ...settings, activeTeamId: teamId };
-    setSettings(nextSettings);
+    setSettings((prev) => ({ ...prev, activeTeamId: teamId }));
     setDraft((prev) => ({ ...prev, teamId }));
-    if (user && online) {
-      saveSettingsToCloud(user.uid, nextSettings).catch(() => {});
-    }
     const found = teams.find((t) => t.id === teamId);
-    if (found) notify('info', `Active team: ${found.name}`);
+    if (found) notify('info', `Active squad: ${found.name || 'Unnamed Squad'}`);
   }
 
   function handleDeleteTeam(teamId: string) {
@@ -532,27 +339,16 @@ export function App() {
     if (next.length === 0) return;
     setTeams(next);
     const nextActive = settings.activeTeamId === teamId ? next[0].id : settings.activeTeamId;
-    const nextSettings = { ...settings, activeTeamId: nextActive };
-    setSettings(nextSettings);
-    if (user && online) {
-      saveTeamsToCloud(user.uid, next).catch(() => {});
-      saveSettingsToCloud(user.uid, nextSettings).catch(() => {});
-    }
-    notify('info', 'Team removed');
+    setSettings((prev) => ({ ...prev, activeTeamId: nextActive }));
+    notify('info', 'Squad removed');
   }
 
   function handleUpdateSettings(patch: Partial<AppSettings>) {
-    const next = { ...settings, ...patch };
-    setSettings(next);
-    if (user && online) {
-      saveSettingsToCloud(user.uid, next).catch(() => {});
-    }
+    setSettings((prev) => ({ ...prev, ...patch }));
   }
 
   function handleUpdatePointsConfig(cfg: PointsConfig) {
-    const nextSettings = { ...settings, pointsConfig: cfg };
-    setSettings(nextSettings);
-    // Ensure draft has entries for all match numbers
+    setSettings((prev) => ({ ...prev, pointsConfig: cfg }));
     setDraft((prev) => {
       const nextMatches = { ...prev.matches };
       for (let i = 1; i <= cfg.matchCount; i++) {
@@ -562,35 +358,6 @@ export function App() {
       }
       return { ...prev, matches: nextMatches };
     });
-    if (user && online) {
-      saveSettingsToCloud(user.uid, nextSettings).catch(() => {});
-    }
-  }
-
-  async function handleMergeLocalToCloud() {
-    if (!user || localRecords.length === 0) return;
-    let moved = 0;
-    const failed: SavedRecord[] = [];
-    for (const rec of localRecords) {
-      try {
-        await saveRecordToCloud(user.uid, rec);
-        moved += 1;
-      } catch {
-        failed.push(rec);
-      }
-    }
-    setLocalRecords(failed);
-    if (moved > 0) {
-      tapSound('success');
-      notify('success', `Merged ${moved} local ${moved === 1 ? 'record' : 'records'} to cloud!`);
-    } else {
-      notify('error', 'Merge failed', 'Check database rules and connection.');
-    }
-  }
-
-  async function handleSignOut() {
-    await logoutUser();
-    notify('info', 'Signed out', 'Guest mode remains active locally.');
   }
 
   function handleClearLocalCache() {
@@ -599,8 +366,7 @@ export function App() {
     setTeams([defTeam]);
     const defSettings = loadSettings();
     setSettings(defSettings);
-    setLocalRecords([]);
-    setPendingQueue([]);
+    setRecords([]);
     setDraft(clearDraft(defSettings.pointsConfig.matchCount, defTeam.id));
     notify('info', 'Local data cleared');
   }
@@ -610,7 +376,7 @@ export function App() {
       {/* Top App Header */}
       <header className="sticky top-0 z-30 bg-[#0d0d0d]/90 backdrop-blur-md border-b border-white/10">
         <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
-          {/* Active Team Name + Avatar (NO hardcoded brand!) */}
+          {/* Active Squad Name + Avatar */}
           <button
             type="button"
             onClick={() => {
@@ -618,7 +384,7 @@ export function App() {
               setTab('settings');
             }}
             className="flex items-center gap-3 min-w-0 text-left group cursor-pointer"
-            title="Edit team name & profile"
+            title="Edit squad name & roster"
           >
             <TeamAvatar
               name={activeTeam.name}
@@ -627,8 +393,14 @@ export function App() {
               size="md"
             />
             <div className="min-w-0">
-              <div className="text-lg sm:text-xl font-black uppercase tracking-widest text-[#00ffcc] glow-text truncate group-hover:text-white transition">
-                {activeTeam.name || 'My Squad'}
+              <div
+                className={`text-lg sm:text-xl font-black uppercase tracking-widest truncate transition ${
+                  activeTeam.name.trim()
+                    ? 'text-[#00ffcc] glow-text group-hover:text-white'
+                    : 'text-neutral-400 group-hover:text-[#00ffcc]'
+                }`}
+              >
+                {displayTeamName}
               </div>
               <div className="flex items-center gap-1.5 sm:gap-2 text-[9px] sm:text-[11px] uppercase tracking-[0.12em] sm:tracking-[0.18em] text-[#a3a3a3] whitespace-nowrap">
                 <span>Score Tracker</span>
@@ -651,7 +423,10 @@ export function App() {
           </button>
 
           {/* Desktop Navigation Rail */}
-          <nav className="hidden md:flex items-center gap-1 bg-[#141414] border border-white/10 rounded-xl p-1" aria-label="Primary navigation">
+          <nav
+            className="hidden md:flex items-center gap-1 bg-[#141414] border border-white/10 rounded-xl p-1"
+            aria-label="Primary navigation"
+          >
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -676,32 +451,17 @@ export function App() {
             })}
           </nav>
 
-          {/* Right Auth Chip */}
+          {/* Quick mobile Squad Edit shortcut */}
           <button
             type="button"
             onClick={() => {
               tapSound();
-              if (user) {
-                setTab('settings');
-              } else {
-                setAuthOpen(true);
-              }
+              setTab('settings');
             }}
-            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/10 text-xs font-bold text-white cursor-pointer transition"
+            className="md:hidden shrink-0 inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-[#181818] hover:bg-[#222] border border-white/10 text-xs font-bold text-neutral-200 cursor-pointer transition"
+            aria-label="Squad settings"
           >
-            {user ? (
-              <>
-                <Wifi className="w-3.5 h-3.5 text-[#00ffcc]" />
-                <span className="hidden sm:inline max-w-[100px] truncate">
-                  {user.displayName || user.email?.split('@')[0]}
-                </span>
-              </>
-            ) : (
-              <>
-                <LogIn className="w-3.5 h-3.5 text-[#00ffcc]" />
-                <span>Sign In</span>
-              </>
-            )}
+            <Settings className="w-4 h-4 text-[#00ffcc]" />
           </button>
         </div>
       </header>
@@ -716,10 +476,13 @@ export function App() {
                 activeTeam={activeTeam}
                 settings={settings}
                 totals={totals}
-                history={combinedHistory}
+                history={sortedRecords}
                 saving={saving}
                 onUpdateDraft={handleUpdateDraft}
                 onUpdateMatch={handleUpdateMatch}
+                onUpdateTeamName={(name) =>
+                  handleUpdateTeam({ ...activeTeam, name, updatedAt: Date.now() })
+                }
                 onApplyBatch={handleApplyBatch}
                 onSaveSession={handleSaveSession}
                 onResetSession={handleResetSession}
@@ -730,9 +493,6 @@ export function App() {
                 onTapSound={tapSound}
                 onNotify={notify}
                 onRequestConfirm={requestConfirm}
-                onUploadProofBlob={(hash, dataUrl) =>
-                  uploadProofScreenshot(user?.uid ?? null, hash, dataUrl)
-                }
               />
             </div>
 
@@ -748,7 +508,7 @@ export function App() {
                   />
                   <div className="min-w-0">
                     <div className="text-sm font-black uppercase text-white truncate">
-                      {activeTeam.name}
+                      {displayTeamName}
                     </div>
                     <div className="text-[11px] text-neutral-400 truncate">
                       {settings.pointsConfig.name}
@@ -786,7 +546,7 @@ export function App() {
                   </div>
                   <div className="flex justify-between text-neutral-400">
                     <span>Saved Records</span>
-                    <span className="font-bold text-[#00ffcc]">{combinedHistory.length}</span>
+                    <span className="font-bold text-[#00ffcc]">{sortedRecords.length}</span>
                   </div>
                 </div>
               </div>
@@ -796,9 +556,9 @@ export function App() {
                   Quick Tips
                 </div>
                 <ul className="list-disc pl-4 space-y-1">
+                  <li>Type your <strong>Squad Name</strong> at the top anytime.</li>
                   <li>Press <kbd className="px-1 bg-white/10 rounded">Ctrl+V</kbd> to paste a screenshot directly.</li>
                   <li>Use <strong>Batch Scan</strong> to fill all matches at once.</li>
-                  <li>Click your team name in the header to switch squads.</li>
                 </ul>
               </div>
             </aside>
@@ -807,8 +567,8 @@ export function App() {
 
         {tab === 'history' && (
           <HistoryPage
-            records={combinedHistory}
-            loading={historyLoading}
+            records={sortedRecords}
+            loading={false}
             onLoadRecord={handleLoadRecord}
             onDeleteRecord={handleDeleteRecord}
             onOpenProof={(url, title) => setProofView({ url, title })}
@@ -819,29 +579,22 @@ export function App() {
         )}
 
         {tab === 'stats' && (
-          <StatsPage records={combinedHistory} activeTeamName={activeTeam.name} />
+          <StatsPage records={sortedRecords} activeTeamName={displayTeamName} />
         )}
 
-        {tab === 'board' && <LeaderboardPage records={combinedHistory} onNotify={notify} />}
+        {tab === 'board' && <LeaderboardPage records={sortedRecords} onNotify={notify} />}
 
         {tab === 'settings' && (
           <SettingsPage
-            user={user}
             teams={teams}
             activeTeam={activeTeam}
             settings={settings}
-            pendingSyncCount={pendingQueue.length}
-            localGuestCount={localRecords.length}
             onUpdateTeam={handleUpdateTeam}
             onCreateTeam={handleCreateTeam}
             onSwitchTeam={handleSwitchTeam}
             onDeleteTeam={handleDeleteTeam}
             onUpdateSettings={handleUpdateSettings}
             onUpdatePointsConfig={handleUpdatePointsConfig}
-            onOpenAuth={() => setAuthOpen(true)}
-            onSignOut={handleSignOut}
-            onMergeLocalToCloud={handleMergeLocalToCloud}
-            onFlushSyncQueue={flushSyncQueue}
             onClearLocalCache={handleClearLocalCache}
             onRequestConfirm={requestConfirm}
             onTapSound={tapSound}
@@ -906,12 +659,6 @@ export function App() {
         imageUrl={proofView.url}
         title={proofView.title}
         onClose={() => setProofView({})}
-      />
-      <AuthModal
-        open={authOpen}
-        localRecordsCount={localRecords.length}
-        onSuccess={(msg) => notify('success', 'Authenticated', msg)}
-        onClose={() => setAuthOpen(false)}
       />
     </div>
   );

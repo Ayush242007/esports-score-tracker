@@ -69,8 +69,8 @@ export function createDefaultTeam(): TeamProfile {
   const now = Date.now();
   return {
     id: 'team-default',
-    name: 'Alpha Squad',
-    tag: 'ALP',
+    name: '',
+    tag: '',
     players: ['Player 1', 'Player 2', 'Player 3', 'Player 4'],
     substitute: 'Sub',
     createdAt: now,

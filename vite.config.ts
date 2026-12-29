@@ -79,7 +79,6 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          firebase: ['firebase/app', 'firebase/auth', 'firebase/database', 'firebase/storage', 'firebase/analytics'],
           charts: ['recharts'],
           pdf: ['jspdf', 'jspdf-autotable'],
         },

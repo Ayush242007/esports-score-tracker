@@ -11,7 +11,6 @@ const KEYS = {
   TEAMS: 'est_teams_v2',
   DRAFT: 'est_draft_v2',
   LOCAL_RECORDS: 'est_local_records_v2',
-  PENDING_SYNC: 'est_pending_sync_v2',
 } as const;
 
 function readJson<T>(key: string, fallback: T): T {
@@ -141,15 +140,6 @@ export function saveLocalRecords(records: SavedRecord[]): boolean {
     ),
   }));
   return writeJson(KEYS.LOCAL_RECORDS, slim);
-}
-
-export function loadPendingSyncQueue(): SavedRecord[] {
-  const list = readJson<SavedRecord[]>(KEYS.PENDING_SYNC, []);
-  return Array.isArray(list) ? list : [];
-}
-
-export function savePendingSyncQueue(queue: SavedRecord[]): void {
-  writeJson(KEYS.PENDING_SYNC, queue);
 }
 
 export function clearAllLocalData(): void {

@@ -7,7 +7,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
-  CloudUpload,
   Download,
   FileSpreadsheet,
   FileText,
@@ -16,6 +15,7 @@ import {
   Images,
   Loader2,
   RotateCcw,
+  Save,
   Share2,
   Sparkles,
   Trash2,
@@ -68,6 +68,7 @@ interface TrackPageProps {
   saving: boolean;
   onUpdateDraft: (patch: Partial<SessionDraft>) => void;
   onUpdateMatch: (matchNumber: number, patch: Partial<MatchEntry>) => void;
+  onUpdateTeamName: (name: string) => void;
   onApplyBatch: (rows: BatchRow[]) => void;
   onSaveSession: () => Promise<void>;
   onResetSession: () => void;
@@ -84,7 +85,6 @@ interface TrackPageProps {
     danger?: boolean;
     onConfirm: () => void;
   }) => void;
-  onUploadProofBlob?: (hash: string, dataUrl: string) => Promise<{ url: string; storedAs: 'storage' | 'inline' }>;
 }
 
 export function TrackPage({
@@ -96,6 +96,7 @@ export function TrackPage({
   saving,
   onUpdateDraft,
   onUpdateMatch,
+  onUpdateTeamName,
   onApplyBatch,
   onSaveSession,
   onResetSession,
@@ -106,7 +107,6 @@ export function TrackPage({
   onTapSound,
   onNotify,
   onRequestConfirm,
-  onUploadProofBlob,
 }: TrackPageProps) {
   const matchCount = settings.pointsConfig.matchCount;
   const [activeTab, setActiveTab] = useState<number | 'tot'>(1);
@@ -216,10 +216,7 @@ export function TrackPage({
     if (!pendingConfirm) return;
     const { matchNumber, result, placement, kills, players } = pendingConfirm;
 
-    let stored = { url: result.thumbnailDataUrl, storedAs: 'inline' as 'storage' | 'inline' };
-    if (onUploadProofBlob) {
-      stored = await onUploadProofBlob(result.imageHash, result.thumbnailDataUrl);
-    }
+    const stored = { url: result.thumbnailDataUrl, storedAs: 'inline' as const };
 
     const rosterNames = [...activeTeam.players, activeTeam.substitute].filter(Boolean);
     const mappedPlayers =
@@ -315,24 +312,40 @@ export function TrackPage({
 
   return (
     <div className="space-y-4">
-      {/* Match tabs bar + Batch button */}
-      <div className="glass-card rounded-2xl overflow-hidden neon-top-edge">
-        <div className="flex items-center justify-between px-3 py-2 bg-[#0f0f0f] border-b border-white/5 gap-2">
-          <div className="text-[11px] font-bold uppercase tracking-widest text-neutral-400 truncate">
-            {draft.sessionName || 'Current Session'}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              onTapSound();
-              setBatchOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#00ffcc]/12 hover:bg-[#00ffcc]/22 border border-[#00ffcc]/35 text-[#00ffcc] text-[11px] font-bold uppercase tracking-wider cursor-pointer transition shrink-0"
+      {/* Inline Squad Name Input (always editable right on the main screen) */}
+      <div className="glass-card rounded-2xl px-4 py-3 neon-top-edge flex items-center gap-3">
+        <div className="flex-1 min-w-0">
+          <label
+            htmlFor="quick-squad-name"
+            className="block text-[10px] font-bold uppercase tracking-[0.18em] text-[#00ffcc] mb-1"
           >
-            <Images className="w-3.5 h-3.5" />
-            Batch Scan
-          </button>
+            Squad Name
+          </label>
+          <input
+            id="quick-squad-name"
+            type="text"
+            maxLength={32}
+            value={activeTeam.name}
+            onChange={(e) => onUpdateTeamName(e.target.value)}
+            placeholder="Enter your squad name…"
+            className="w-full px-3 py-2 bg-[#1a1a1a] border border-white/15 focus:border-[#00ffcc] rounded-xl text-sm font-bold text-white placeholder:text-neutral-500 placeholder:font-normal transition"
+          />
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            onTapSound();
+            setBatchOpen(true);
+          }}
+          className="mt-4 inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#00ffcc]/12 hover:bg-[#00ffcc]/22 border border-[#00ffcc]/35 text-[#00ffcc] text-[11px] font-bold uppercase tracking-wider cursor-pointer transition shrink-0"
+        >
+          <Images className="w-3.5 h-3.5" />
+          Batch Scan
+        </button>
+      </div>
+
+      {/* Match tabs bar */}
+      <div className="glass-card rounded-2xl overflow-hidden neon-top-edge">
 
         {/* Dynamic M1..MN + TOT Tabs */}
         <div
@@ -893,7 +906,7 @@ export function TrackPage({
               {/* Animated Grand Total */}
               <div className="rounded-2xl bg-gradient-to-b from-[#132420]/60 to-[#111] border border-[#00ffcc]/25 p-6 text-center">
                 <div className="text-xs font-bold uppercase tracking-[0.2em] text-neutral-400">
-                  {activeTeam.name} • Grand Total
+                  {activeTeam.name.trim() || 'Your Squad'} • Grand Total
                 </div>
                 <div className="my-2">
                   <AnimatedNumber
@@ -957,9 +970,9 @@ export function TrackPage({
                   {saving ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
-                    <CloudUpload className="w-4 h-4" />
+                    <Save className="w-4 h-4" />
                   )}
-                  Cloud Save Sync
+                  Save Session
                 </button>
                 <button
                   type="button"
@@ -970,7 +983,7 @@ export function TrackPage({
                   className="py-3.5 px-4 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 border border-sky-400/30 text-sky-200 text-sm font-bold uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer transition"
                 >
                   <HistoryIcon className="w-4 h-4" />
-                  {showInlineHistory ? 'Hide History' : 'View Live History'}
+                  {showInlineHistory ? 'Hide History' : 'View Saved History'}
                 </button>
               </div>
 
@@ -979,8 +992,9 @@ export function TrackPage({
                 <button
                   type="button"
                   onClick={() => {
+                    const safeTeam = activeTeam.name.trim() || 'Unnamed Squad';
                     exportSessionCsv({
-                      teamName: activeTeam.name,
+                      teamName: safeTeam,
                       sessionName: draft.sessionName,
                       sessionDate: draft.sessionDate,
                       lobbyTime: draft.lobbyTime,
@@ -988,7 +1002,7 @@ export function TrackPage({
                       config: settings.pointsConfig,
                     });
                     onTapSound('success');
-                    onNotify('success', 'CSV exported', `${activeTeam.name} match sheet downloaded.`);
+                    onNotify('success', 'CSV exported', `${safeTeam} match sheet downloaded.`);
                   }}
                   className="py-2.5 px-2 rounded-xl bg-[#1b1b1b] hover:bg-[#252525] border border-white/10 text-xs font-bold uppercase tracking-wider text-neutral-200 inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
                 >
@@ -998,8 +1012,9 @@ export function TrackPage({
                 <button
                   type="button"
                   onClick={() => {
+                    const safeTeam = activeTeam.name.trim() || 'Unnamed Squad';
                     exportSessionPdf({
-                      teamName: activeTeam.name,
+                      teamName: safeTeam,
                       sessionName: draft.sessionName,
                       sessionDate: draft.sessionDate,
                       lobbyTime: draft.lobbyTime,
@@ -1007,7 +1022,7 @@ export function TrackPage({
                       config: settings.pointsConfig,
                     });
                     onTapSound('success');
-                    onNotify('success', 'PDF exported', `${activeTeam.name} report downloaded.`);
+                    onNotify('success', 'PDF exported', `${safeTeam} report downloaded.`);
                   }}
                   className="py-2.5 px-2 rounded-xl bg-[#1b1b1b] hover:bg-[#252525] border border-white/10 text-xs font-bold uppercase tracking-wider text-neutral-200 inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
                 >
@@ -1031,12 +1046,12 @@ export function TrackPage({
                 </button>
               </div>
 
-              {/* Inline Expandable Live History Preview (preserved from original UX) */}
+              {/* Inline Expandable Saved History Preview */}
               {showInlineHistory && (
                 <div className="space-y-2.5 animate-slide-in pt-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-sky-300">
-                      Live History (Latest {Math.min(10, history.length)})
+                      Saved History (Latest {Math.min(10, history.length)})
                     </span>
                     <button
                       type="button"
@@ -1048,7 +1063,7 @@ export function TrackPage({
                   </div>
                   {inlineHistory.length === 0 ? (
                     <div className="rounded-xl border border-red-500/25 bg-red-500/5 p-4 text-center text-xs text-red-300">
-                      No saved records yet. Click Cloud Save Sync to store this session.
+                      No saved records yet. Click Save Session to store this match set.
                     </div>
                   ) : (
                     inlineHistory.map((rec) => {

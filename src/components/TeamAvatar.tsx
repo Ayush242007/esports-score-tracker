@@ -13,10 +13,10 @@ const SIZE_MAP = {
 };
 
 export function TeamAvatar({ name, tag, logoUrl, size = 'md', className = '' }: TeamAvatarProps) {
-  const initials = (tag || name || 'TM')
+  const initials = (tag || name || '')
     .replace(/[^a-zA-Z0-9]/g, '')
     .slice(0, 3)
-    .toUpperCase() || 'TM';
+    .toUpperCase() || 'SQ';
 
   if (logoUrl) {
     return (

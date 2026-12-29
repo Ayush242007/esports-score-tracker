@@ -1,12 +1,6 @@
 import { useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
-  Cloud,
-  CloudUpload,
-  LogIn,
-  LogOut,
   Plus,
-  RefreshCw,
   RotateCcw,
   Sliders,
   Trash2,
@@ -22,22 +16,15 @@ import { isVisionApiConfigured } from '../services/ocr/visionProvider';
 import { TeamAvatar } from '../components/TeamAvatar';
 
 interface SettingsPageProps {
-  user: User | null;
   teams: TeamProfile[];
   activeTeam: TeamProfile;
   settings: AppSettings;
-  pendingSyncCount: number;
-  localGuestCount: number;
   onUpdateTeam: (team: TeamProfile) => void;
   onCreateTeam: (name: string) => void;
   onSwitchTeam: (teamId: string) => void;
   onDeleteTeam: (teamId: string) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onUpdatePointsConfig: (cfg: PointsConfig) => void;
-  onOpenAuth: () => void;
-  onSignOut: () => void;
-  onMergeLocalToCloud: () => void;
-  onFlushSyncQueue: () => void;
   onClearLocalCache: () => void;
   onRequestConfirm: (opts: {
     title: string;
@@ -51,22 +38,15 @@ interface SettingsPageProps {
 }
 
 export function SettingsPage({
-  user,
   teams,
   activeTeam,
   settings,
-  pendingSyncCount,
-  localGuestCount,
   onUpdateTeam,
   onCreateTeam,
   onSwitchTeam,
   onDeleteTeam,
   onUpdateSettings,
   onUpdatePointsConfig,
-  onOpenAuth,
-  onSignOut,
-  onMergeLocalToCloud,
-  onFlushSyncQueue,
   onClearLocalCache,
   onRequestConfirm,
   onTapSound,
@@ -140,7 +120,7 @@ export function SettingsPage({
                 }`}
               >
                 <TeamAvatar name={t.name} tag={t.tag} logoUrl={t.logoUrl} size="sm" className="w-5 h-5 text-[9px] rounded" />
-                {t.name}
+                {t.name.trim() || 'Unnamed Squad'}
               </button>
             );
           })}
@@ -182,7 +162,7 @@ export function SettingsPage({
                   htmlFor="active-team-name"
                   className="block text-[11px] font-bold uppercase tracking-wider text-[#00ffcc] mb-1"
                 >
-                  Team Name
+                  Squad Name
                 </label>
                 <input
                   id="active-team-name"
@@ -192,7 +172,7 @@ export function SettingsPage({
                   onChange={(e) =>
                     onUpdateTeam({ ...activeTeam, name: e.target.value, updatedAt: Date.now() })
                   }
-                  placeholder="Enter your team name…"
+                  placeholder="Type your squad name…"
                   className="w-full p-2.5 bg-[#1a1a1a] border border-[#00ffcc]/40 focus:border-[#00ffcc] rounded-xl text-sm font-bold text-white"
                 />
               </div>
@@ -404,73 +384,7 @@ export function SettingsPage({
         </div>
       </section>
 
-      {/* 3. Account & Cloud Sync */}
-      <section className="glass-card rounded-2xl p-5 space-y-3">
-        <h2 className="text-base font-black uppercase tracking-wider text-white border-l-4 border-[#00ffcc] pl-3 inline-flex items-center gap-2">
-          <Cloud className="w-4 h-4 text-[#00ffcc]" />
-          Account &amp; Cloud Sync
-        </h2>
-
-        {user ? (
-          <div className="rounded-xl bg-[#111] border border-[#00ffcc]/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-bold text-white">
-                {user.displayName || user.email || 'Signed In'}
-              </div>
-              <div className="text-xs text-[#00ffcc]">{user.email}</div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {localGuestCount > 0 && (
-                <button
-                  type="button"
-                  onClick={onMergeLocalToCloud}
-                  className="px-3 py-2 rounded-xl bg-[#00ffcc]/15 hover:bg-[#00ffcc] border border-[#00ffcc]/40 text-[#00ffcc] hover:text-black text-xs font-bold uppercase inline-flex items-center gap-1.5 cursor-pointer transition"
-                >
-                  <CloudUpload className="w-3.5 h-3.5" />
-                  Merge {localGuestCount} Local
-                </button>
-              )}
-              {pendingSyncCount > 0 && (
-                <button
-                  type="button"
-                  onClick={onFlushSyncQueue}
-                  className="px-3 py-2 rounded-xl bg-amber-400/15 border border-amber-400/40 text-amber-300 text-xs font-bold uppercase inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Sync {pendingSyncCount} Pending
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onSignOut}
-                className="px-3 py-2 rounded-xl bg-[#222] hover:bg-red-500/80 border border-white/10 text-xs font-bold uppercase text-white inline-flex items-center gap-1.5 cursor-pointer transition"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Sign Out
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="rounded-xl bg-[#111] border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-bold text-white">Guest Mode (Works Offline)</div>
-              <div className="text-xs text-neutral-400">
-                Scores autosave locally with zero setup. Sign in anytime to sync privately to the cloud.
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="px-4 py-2.5 rounded-xl bg-[#00ffcc] hover:bg-[#33ffd6] text-black text-xs font-black uppercase tracking-wider inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition"
-            >
-              <LogIn className="w-4 h-4" />
-              Sign In
-            </button>
-          </div>
-        )}
-      </section>
-
-      {/* 4. Preferences */}
+      {/* 3. Preferences */}
       <section className="glass-card rounded-2xl p-5 space-y-3">
         <h2 className="text-base font-black uppercase tracking-wider text-white border-l-4 border-[#00ffcc] pl-3">
           Preferences
@@ -535,17 +449,17 @@ export function SettingsPage({
             type="button"
             onClick={() =>
               onRequestConfirm({
-                title: 'Clear local data?',
+                title: 'Clear saved data?',
                 message:
-                  'This clears local draft, local guest history, and saved teams on this device. Cloud records stay safe.',
-                confirmLabel: 'Clear Local',
+                  'This clears the current draft, saved history, and squad profiles on this device.',
+                confirmLabel: 'Clear Data',
                 danger: true,
                 onConfirm: onClearLocalCache,
               })
             }
             className="text-xs font-semibold text-red-400 hover:underline inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset local device data
+            <RotateCcw className="w-3.5 h-3.5" /> Reset all saved data
           </button>
         </div>
       </section>

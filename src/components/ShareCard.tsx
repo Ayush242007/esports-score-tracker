@@ -36,7 +36,7 @@ export const ShareCard = forwardRef<HTMLDivElement, ShareCardProps>(
               <TeamAvatar name={team.name} tag={team.tag} logoUrl={team.logoUrl} size="lg" />
               <div className="min-w-0">
                 <div className="text-2xl font-black uppercase tracking-wider text-[#00ffcc] truncate">
-                  {team.name}
+                  {team.name.trim() || 'Your Squad'}
                 </div>
                 <div className="text-xs uppercase tracking-widest text-neutral-400 mt-0.5 truncate">
                   {sessionName} • {sessionDate} • {formatTime12h(lobbyTime)}

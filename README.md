@@ -16,14 +16,13 @@ A full-featured, mobile-first Progressive Web App (PWA) for tracking esports mat
   - **Built-in Demo Mode:** click **Try Sample** or **Demo Batch** to generate realistic Free Fire result screenshots and test OCR immediately.
   - **Optional AI Vision Proxy:** drop in a backend Gemini Vision endpoint later via `VITE_VISION_API_URL` without ever exposing API keys in the frontend.
 - **Customizable Scoring Rules:** edit placement points (Ranks 1–12), kill multiplier, and match count (1–12), with built-in presets (*Classic FF 12-pt*, *Aggressive 10-pt*, *Survival 15-pt*). Every saved record stores its own points snapshot so historical scores never change retroactively.
-- **Team / Squad Profiles:** change your team name anytime in **Teams** (or tap your team name in the header). Supports multiple saved teams, team tags, logo uploads, 4 main players + 1 substitute, and optional per-player kill tracking.
+- **Squad Name & Team Profiles:** type your own squad name right at the top of the main screen (no hardcoded default squad name). Supports multiple saved squads, tags, logo uploads, 4 main players + 1 substitute, and optional per-player kill tracking.
 - **History, Search & Filters:** search by team/session, filter by session name or date, load records back into the tracker, export CSV/PDF, view attached proof screenshots in a lightbox, and delete with **Undo toast**.
-- **Backward Compatibility:** automatically reads legacy records from the existing Firebase Realtime Database `/matches` node.
 - **Stats Dashboard:** total points, average placement, Booyahs, total kills, best match, points trend chart, placement distribution chart, and per-player MVP leaderboard.
 - **Leaderboard:** ranked squad standings with official tie-breakers (**Total Points → Booyahs → Total Kills → Avg Placement**) and CSV export.
 - **Exports & Sharing:** download CSV spreadsheets, formatted PDF reports, or neon-themed shareable PNG cards (uses native Web Share API on mobile, download fallback on desktop). All exports include the subtle `by ayushtarani` watermark.
-- **Guest Mode + Accounts & Cloud Sync:** works immediately in Guest Mode (autosaved in `localStorage`) with zero setup. Sign in with Google or Email/Password for private per-user cloud sync and one-click guest data merge.
-- **Installable PWA & Offline Support:** service worker caches the app shell (and OCR language assets on first use) so tracking works offline and syncs queued saves when back online.
+- **On-Device Privacy (Zero Setup):** all scores, history, squads, and settings autosave directly on your device (`localStorage`) — no accounts, no sign-in, and no cross-device sync required.
+- **Installable PWA & Offline Support:** service worker caches the app shell (and OCR language assets on first use) so tracking works offline anytime.
 
 ---
 

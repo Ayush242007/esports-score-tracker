@@ -15,7 +15,7 @@ const DEFAULT_SAMPLE_SPECS: SampleMatchSpec[] = [
   {
     matchNumber: 1,
     placement: 1,
-    teamName: 'ALPHA SQUAD',
+    teamName: 'MY SQUAD',
     mapName: 'BERMUDA',
     players: [
       { name: 'RexOP', kills: 5, damage: 2480 },
@@ -27,7 +27,7 @@ const DEFAULT_SAMPLE_SPECS: SampleMatchSpec[] = [
   {
     matchNumber: 2,
     placement: 3,
-    teamName: 'ALPHA SQUAD',
+    teamName: 'MY SQUAD',
     mapName: 'PURGATORY',
     players: [
       { name: 'RexOP', kills: 3, damage: 1640 },
@@ -39,7 +39,7 @@ const DEFAULT_SAMPLE_SPECS: SampleMatchSpec[] = [
   {
     matchNumber: 3,
     placement: 2,
-    teamName: 'ALPHA SQUAD',
+    teamName: 'MY SQUAD',
     mapName: 'KALAHARI',
     players: [
       { name: 'RexOP', kills: 4, damage: 2110 },
@@ -51,7 +51,7 @@ const DEFAULT_SAMPLE_SPECS: SampleMatchSpec[] = [
   {
     matchNumber: 4,
     placement: 5,
-    teamName: 'ALPHA SQUAD',
+    teamName: 'MY SQUAD',
     mapName: 'ALPINE',
     players: [
       { name: 'RexOP', kills: 2, damage: 1040 },
@@ -63,7 +63,7 @@ const DEFAULT_SAMPLE_SPECS: SampleMatchSpec[] = [
   {
     matchNumber: 5,
     placement: 1,
-    teamName: 'ALPHA SQUAD',
+    teamName: 'MY SQUAD',
     mapName: 'NEXTERRA',
     players: [
       { name: 'RexOP', kills: 6, damage: 2890 },
@@ -75,7 +75,7 @@ const DEFAULT_SAMPLE_SPECS: SampleMatchSpec[] = [
   {
     matchNumber: 6,
     placement: 4,
-    teamName: 'ALPHA SQUAD',
+    teamName: 'MY SQUAD',
     mapName: 'BERMUDA',
     players: [
       { name: 'RexOP', kills: 2, damage: 1320 },
