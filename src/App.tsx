@@ -630,8 +630,9 @@ export function App() {
               <div className="text-lg sm:text-xl font-black uppercase tracking-widest text-[#00ffcc] glow-text truncate group-hover:text-white transition">
                 {activeTeam.name || 'My Squad'}
               </div>
-              <div className="flex items-center gap-2 text-[10px] sm:text-[11px] uppercase tracking-[0.18em] text-[#a3a3a3]">
-                <span>Esports Score Tracker</span>
+              <div className="flex items-center gap-1.5 sm:gap-2 text-[9px] sm:text-[11px] uppercase tracking-[0.12em] sm:tracking-[0.18em] text-[#a3a3a3] whitespace-nowrap">
+                <span>Score Tracker</span>
+                <span className="hidden sm:inline">•</span>
                 <span className="inline-flex items-center gap-1 font-bold">
                   {online ? (
                     <>

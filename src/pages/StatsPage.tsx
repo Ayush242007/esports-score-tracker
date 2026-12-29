@@ -154,13 +154,16 @@ export function StatsPage({ records, activeTeamName }: StatsPageProps) {
                     ? `${formatOrdinal(overview.bestMatch.placement)} • ${overview.bestMatch.kills}k`
                     : '',
                 icon: Crown,
+                wideMobile: true,
               },
             ].map((k) => {
               const Icon = k.icon;
               return (
                 <div
                   key={k.label}
-                  className="glass-card rounded-2xl p-3.5 text-center flex flex-col items-center justify-center"
+                  className={`glass-card rounded-2xl p-3.5 text-center flex flex-col items-center justify-center ${
+                    'wideMobile' in k && k.wideMobile ? 'col-span-2 sm:col-span-1' : ''
+                  }`}
                 >
                   <Icon
                     className={`w-4 h-4 mb-1.5 ${
