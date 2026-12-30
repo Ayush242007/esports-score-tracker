@@ -33,12 +33,15 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build production bundle
-        run: npm run build
+      - name: Build main web app and iOS Liquid Glass site
+        run: npm run build:all
 
       - name: Preserve custom domain CNAME
         run: |
           if [ -f CNAME ]; then cp CNAME dist/CNAME; fi
+
+      - name: Add .nojekyll
+        run: touch dist/.nojekyll
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
