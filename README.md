@@ -78,23 +78,7 @@ Just merge `feat/full-app-upgrade` into `main` to go live automatically.
 
 ## Firebase Console Setup (One-Time Clicks)
 
-Your existing Firebase web config is already bundled as the default (and listed in `.env.example`), so **Guest Mode works immediately with zero setup**. To enable full per-user cloud sync & proof storage:
-
-1. **Enable Authentication Providers:**
-   - Open Firebase Console → your project → **Authentication** → **Sign-in method**.
-   - Enable **Google** (choose a support email, Save).
-   - Enable **Email/Password** (Save).
-2. **Add Authorized Domains:**
-   - Authentication → **Settings** → **Authorized domains** → **Add domain**:
-     - Your GitHub Pages domain (e.g. `ayush242007.github.io`)
-     - Your custom domain (`quickbillcalculator.com`, if used)
-3. **Deploy Database & Storage Security Rules:**
-   - Either run locally with Firebase CLI:
-     ```bash
-     npx firebase-tools login
-     npx firebase-tools deploy --only database,storage
-     ```
-   - Or paste the contents of [`database.rules.json`](database.rules.json) into **Realtime Database → Rules** and [`storage.rules`](storage.rules) into **Storage → Rules**.
+The live app uses **on-device storage + zero-setup Squad Room sync** (no Firebase API key, login, or database setup required). Legacy rule templates (`database.rules.json`, `storage.rules`) are kept only as optional references if you ever wire up your own Firebase project.
 
 ---
 
@@ -120,12 +104,12 @@ Your existing Firebase web config is already bundled as the default (and listed 
 
 ```text
 src/
-├── components/        # AnimatedNumber, AuthModal, BatchScanModal, ConfirmModal, ProofLightbox, ShareCard, TeamAvatar, ToastContainer
+├── components/        # AnimatedNumber, BatchScanModal, ConfirmModal, ProofLightbox, ShareCard, TeamAvatar, ToastContainer
 ├── pages/             # TrackPage, HistoryPage, StatsPage, LeaderboardPage, SettingsPage
 ├── services/
 │   ├── ocr/           # types, preprocess, parser, tesseractProvider, visionProvider
 │   ├── export.ts      # CSV, PDF (jsPDF), and PNG share card export
-│   ├── firebase.ts    # Auth, RTDB (per-user + legacy /matches), Storage, Analytics
+│   ├── squadRoom.ts   # Zero-setup live & permanent squad room sync
 │   └── storage.ts     # localStorage persistence & offline sync queue
 ├── test/              # Vitest unit tests (scoring & OCR parser)
 ├── types/             # TypeScript domain models
