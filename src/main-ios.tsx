@@ -5,6 +5,7 @@ import './index.css';
 import './ios.css';
 import App from './App';
 import { IosInstallBanner } from './components/IosInstallBanner';
+import { IosVisitorTracker } from './components/IosVisitorTracker';
 
 // Activate iOS Liquid Glass platform styling
 document.documentElement.setAttribute('data-platform', 'ios');
@@ -18,6 +19,7 @@ createRoot(document.getElementById('root')!).render(
         <IosInstallBanner />
       </div>
       <App />
+      <IosVisitorTracker />
     </div>
   </StrictMode>
 );
