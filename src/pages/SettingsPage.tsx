@@ -173,7 +173,7 @@ export function SettingsPage({
                   onChange={(e) =>
                     onUpdateTeam({ ...activeTeam, name: e.target.value, updatedAt: Date.now() })
                   }
-                  placeholder="Type your squad name…"
+                  placeholder="Squad name…"
                   className="w-full p-2.5 bg-[#1a1a1a] border border-[#00ffcc]/40 focus:border-[#00ffcc] rounded-xl text-sm font-bold text-white"
                 />
               </div>

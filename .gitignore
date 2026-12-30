@@ -13,3 +13,4 @@ android-apk/build/
 *.keystore
 *.apk
 *.traineddata
+dist-ios

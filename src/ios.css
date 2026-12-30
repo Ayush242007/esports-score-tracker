@@ -1,0 +1,322 @@
+/* =====================================================================
+   iOS Liquid Glass Dark Mode Theme (activated via html[data-platform="ios"])
+   Native iPhone aesthetics: OLED black, frosted translucent glass, SF Pro
+   typography, tabular numerals, segmented controls, floating capsule dock,
+   and iOS bottom-sheet modals.
+   ===================================================================== */
+
+html[data-platform="ios"] {
+  --bg-color: #000000;
+  --container-bg: rgba(28, 28, 30, 0.72);
+  --surface-elevated: rgba(44, 44, 46, 0.72);
+  --surface-border: rgba(255, 255, 255, 0.11);
+  --accent: #2ee5b5;
+  --accent-dim: rgba(46, 229, 181, 0.14);
+  --accent-glow: rgba(46, 229, 181, 0.34);
+  --text-main: #f5f5f7;
+  --text-muted: rgba(235, 235, 245, 0.58);
+  --ios-sheet-curve: cubic-bezier(0.32, 0.72, 0, 1);
+  --spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --glide: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html[data-platform="ios"],
+html[data-platform="ios"] body {
+  background:
+    radial-gradient(ellipse 90% 42% at 80% -8%, rgba(46, 229, 181, 0.19) 0%, transparent 62%),
+    radial-gradient(ellipse 65% 36% at 15% 6%, rgba(10, 132, 255, 0.12) 0%, transparent 60%),
+    #000000;
+  background-attachment: fixed;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  letter-spacing: -0.011em;
+  color: #f5f5f7;
+  overscroll-behavior-y: none;
+}
+
+/* Tabular numerals everywhere scores/stats render (like iOS Health & Stocks) */
+html[data-platform="ios"] .glow-text,
+html[data-platform="ios"] .glow-text-strong,
+html[data-platform="ios"] table,
+html[data-platform="ios"] input[type="number"],
+html[data-platform="ios"] .font-black,
+html[data-platform="ios"] .font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Prevent iOS Safari auto-zoom on form input focus */
+@media (max-width: 768px) {
+  html[data-platform="ios"] input[type="text"],
+  html[data-platform="ios"] input[type="number"],
+  html[data-platform="ios"] input[type="date"],
+  html[data-platform="ios"] input[type="time"],
+  html[data-platform="ios"] select,
+  html[data-platform="ios"] textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Frosted Liquid Glass Cards */
+html[data-platform="ios"] .glass-card {
+  background: linear-gradient(
+    180deg,
+    rgba(38, 38, 41, 0.72) 0%,
+    rgba(24, 24, 26, 0.8) 100%
+  );
+  -webkit-backdrop-filter: saturate(190%) blur(28px);
+  backdrop-filter: saturate(190%) blur(28px);
+  border: 0.5px solid rgba(255, 255, 255, 0.13);
+  border-radius: 22px;
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.18),
+    0 18px 40px -18px rgba(0, 0, 0, 0.75);
+}
+
+/* Replace harsh neon top edge with subtle iOS specular hairline */
+html[data-platform="ios"] .neon-top-edge::before {
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 8%,
+    rgba(255, 255, 255, 0.28) 38%,
+    rgba(46, 229, 181, 0.42) 50%,
+    rgba(255, 255, 255, 0.28) 62%,
+    transparent 92%
+  );
+  opacity: 0.85;
+}
+
+/* Soft luminous SF Pro display glow instead of harsh neon */
+html[data-platform="ios"] .glow-text {
+  text-shadow: 0 0 22px rgba(46, 229, 181, 0.28);
+}
+html[data-platform="ios"] .glow-text-strong {
+  text-shadow: 0 4px 28px rgba(46, 229, 181, 0.36);
+}
+html[data-platform="ios"] .glow-border {
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.22),
+    0 6px 20px rgba(46, 229, 181, 0.18);
+}
+
+/* Translucent iOS Top Navigation Bar (Dynamic Island safe) */
+html[data-platform="ios"] header {
+  background: rgba(12, 12, 14, 0.68) !important;
+  -webkit-backdrop-filter: saturate(190%) blur(28px);
+  backdrop-filter: saturate(190%) blur(28px);
+  border-bottom: 0.5px solid rgba(255, 255, 255, 0.12) !important;
+  padding-top: max(0.65rem, env(safe-area-inset-top)) !important;
+}
+
+/* Refined iOS rounded inputs & selects */
+html[data-platform="ios"] input:not([type="checkbox"]):not([type="file"]),
+html[data-platform="ios"] select,
+html[data-platform="ios"] textarea {
+  background-color: rgba(118, 118, 128, 0.2) !important;
+  border: 0.5px solid rgba(255, 255, 255, 0.12) !important;
+  border-radius: 14px !important;
+  color: #f5f5f7 !important;
+  transition: border-color 0.22s ease, background-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+html[data-platform="ios"] input:focus,
+html[data-platform="ios"] select:focus {
+  background-color: rgba(118, 118, 128, 0.28) !important;
+  border-color: rgba(46, 229, 181, 0.72) !important;
+  box-shadow: 0 0 0 3px rgba(46, 229, 181, 0.18) !important;
+  outline: none !important;
+}
+
+/* iOS Segmented Control look for SlidingTabs */
+html[data-platform="ios"] [role="tablist"] {
+  background: rgba(118, 118, 128, 0.22) !important;
+  border: 0.5px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 14px !important;
+  margin: 10px 12px 2px 12px;
+  padding: 3px !important;
+}
+html[data-platform="ios"] [role="tablist"] .pill-glide:nth-of-type(2) {
+  display: none;
+}
+html[data-platform="ios"] [role="tablist"] .pill-glide:first-of-type {
+  top: 3px !important;
+  bottom: 3px !important;
+  height: auto !important;
+  border-radius: 11px !important;
+  background: linear-gradient(180deg, rgba(99, 99, 102, 0.85), rgba(72, 72, 74, 0.9)) !important;
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.28),
+    0 3px 10px rgba(0, 0, 0, 0.45) !important;
+}
+html[data-platform="ios"] [role="tablist"] [role="tab"] {
+  padding-top: 8px !important;
+  padding-bottom: 8px !important;
+  border-radius: 11px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.01em !important;
+}
+html[data-platform="ios"] [role="tablist"] [role="tab"][aria-selected="true"] {
+  color: #ffffff !important;
+}
+
+/* Fix pill-variant SlidingTabs inside modals so it keeps bright capsule */
+html[data-platform="ios"] [role="dialog"] [role="tablist"] {
+  margin: 0 !important;
+}
+html[data-platform="ios"] [role="dialog"] [role="tablist"] .pill-glide:first-of-type {
+  background: #2ee5b5 !important;
+  box-shadow: 0 3px 12px rgba(46, 229, 181, 0.35) !important;
+}
+html[data-platform="ios"] [role="dialog"] [role="tablist"] [role="tab"][aria-selected="true"] {
+  color: #000000 !important;
+}
+
+/* Authentic iOS Toggle Switch (Apple green/mint pill + soft shadow knob) */
+html[data-platform="ios"] .toggle-track {
+  width: 51px;
+  height: 31px;
+  background: rgba(120, 120, 128, 0.36);
+  border: none;
+}
+html[data-platform="ios"] .toggle-track[data-checked="true"] {
+  background: #30d158;
+  box-shadow: none;
+}
+html[data-platform="ios"] .toggle-thumb {
+  top: 2px;
+  left: 2px;
+  width: 27px;
+  height: 27px;
+  background: #ffffff;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.25), 0 1px 1px rgba(0, 0, 0, 0.12);
+}
+html[data-platform="ios"] .toggle-track:active .toggle-thumb {
+  width: 33px;
+}
+html[data-platform="ios"] .toggle-track[data-checked="true"] .toggle-thumb {
+  transform: translateX(20px);
+  background: #ffffff;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.25), 0 1px 1px rgba(0, 0, 0, 0.12);
+}
+html[data-platform="ios"] .toggle-track[data-checked="true"]:active .toggle-thumb {
+  transform: translateX(14px);
+  width: 33px;
+}
+
+/* Floating iOS Liquid Glass Tab Dock (Mobile) */
+@media (max-width: 767px) {
+  html[data-platform="ios"] nav[aria-label="Mobile navigation"] {
+    left: 14px !important;
+    right: 14px !important;
+    bottom: max(12px, env(safe-area-inset-bottom)) !important;
+    border-radius: 30px !important;
+    padding: 5px 4px !important;
+    background: rgba(28, 28, 30, 0.72) !important;
+    -webkit-backdrop-filter: saturate(200%) blur(30px) !important;
+    backdrop-filter: saturate(200%) blur(30px) !important;
+    border: 0.5px solid rgba(255, 255, 255, 0.18) !important;
+    box-shadow:
+      inset 0 0.5px 0 rgba(255, 255, 255, 0.26),
+      0 18px 42px rgba(0, 0, 0, 0.78) !important;
+  }
+  html[data-platform="ios"] nav[aria-label="Mobile navigation"] > div {
+    padding-top: 0 !important;
+    padding-left: 2px !important;
+    padding-right: 2px !important;
+  }
+  html[data-platform="ios"] nav[aria-label="Mobile navigation"] .pill-glide {
+    top: 0 !important;
+    bottom: 0 !important;
+    left: 2px !important;
+    width: calc((100% - 4px) / 5) !important;
+    border-radius: 24px !important;
+    background: rgba(255, 255, 255, 0.13) !important;
+    border: 0.5px solid rgba(255, 255, 255, 0.16) !important;
+    box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.22) !important;
+  }
+  html[data-platform="ios"] nav[aria-label="Mobile navigation"] button {
+    padding-top: 7px !important;
+    padding-bottom: 6px !important;
+  }
+  html[data-platform="ios"] nav[aria-label="Mobile navigation"] button span {
+    font-size: 9.5px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.01em !important;
+    text-transform: none !important;
+  }
+  html[data-platform="ios"] main {
+    padding-bottom: 112px !important;
+  }
+  html[data-platform="ios"] footer {
+    padding-bottom: 102px !important;
+  }
+}
+
+/* iOS Bottom Sheet Modals (slide up smoothly from bottom with grab handle!) */
+@keyframes iosSheetUp {
+  from {
+    opacity: 0;
+    transform: translateY(36px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (max-width: 639px) {
+  html[data-platform="ios"] [role="dialog"] {
+    align-items: flex-end !important;
+    padding: 0 !important;
+  }
+  html[data-platform="ios"] [role="dialog"] > div {
+    border-bottom-left-radius: 0 !important;
+    border-bottom-right-radius: 0 !important;
+    border-top-left-radius: 28px !important;
+    border-top-right-radius: 28px !important;
+    max-width: 100% !important;
+    padding-bottom: env(safe-area-inset-bottom);
+    animation: iosSheetUp 0.42s var(--ios-sheet-curve) forwards !important;
+  }
+  html[data-platform="ios"] [role="dialog"] > div > div:first-child {
+    padding-top: 26px !important;
+  }
+  html[data-platform="ios"] [role="dialog"] > div::after {
+    content: '';
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 38px;
+    height: 4.5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.28);
+    pointer-events: none;
+  }
+}
+
+/* iOS-refined buttons: cleaner sentence-case feel & subtle glossy highlight */
+html[data-platform="ios"] .squash-btn {
+  border-radius: 15px;
+}
+
+/* Smooth momentum scrolling for iOS */
+html[data-platform="ios"] * {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Make secondary muted text match Apple dark mode contrast */
+html[data-platform="ios"] .text-\[\#a3a3a3\],
+html[data-platform="ios"] .text-neutral-400 {
+  color: rgba(235, 235, 245, 0.62) !important;
+}
+html[data-platform="ios"] .text-neutral-500 {
+  color: rgba(235, 235, 245, 0.44) !important;
+}
+/* Use softer refined iOS mint (#2ee5b5) instead of raw neon */
+html[data-platform="ios"] .text-\[\#00ffcc\] {
+  color: #2ee5b5 !important;
+}
+html[data-platform="ios"] .bg-\[\#00ffcc\] {
+  background-color: #2ee5b5 !important;
+}

@@ -331,7 +331,7 @@ export function TrackPage({
             maxLength={32}
             value={activeTeam.name}
             onChange={(e) => onUpdateTeamName(e.target.value)}
-            placeholder="Enter your squad name…"
+            placeholder="Your squad name…"
             className="w-full px-3 py-2 bg-[#1a1a1a] border border-white/15 focus:border-[#00ffcc] rounded-xl text-sm font-bold text-white placeholder:text-neutral-500 placeholder:font-normal transition"
           />
         </div>
