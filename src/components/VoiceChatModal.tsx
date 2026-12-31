@@ -54,9 +54,13 @@ export function VoiceChatModal({
   onNotify,
   onClose,
 }: VoiceChatModalProps) {
+  const [mode, setMode] = useState<'create' | 'join'>(() => (initialJoinCode ? 'join' : 'create'));
   const [nameInput, setNameInput] = useState<string>(() => loadSavedVoiceName() || defaultName || '');
-  const [codeInput, setCodeInput] = useState<string>(
-    () => initialJoinCode || defaultRoomCode || generateVoiceCode()
+  const [createCode, setCreateCode] = useState<string>(
+    () => defaultRoomCode || generateVoiceCode()
+  );
+  const [joinCode, setJoinCode] = useState<string>(() =>
+    initialJoinCode ? normalizeVoiceCode(initialJoinCode) : ''
   );
   const [audioMode, setAudioMode] = useState<VoiceAudioMode>('pov');
   const [micPreset, setMicPreset] = useState<VoiceMicPreset>('clear');
@@ -68,9 +72,10 @@ export function VoiceChatModal({
   useEffect(() => {
     if (!open || voiceState.status !== 'idle') return;
     if (initialJoinCode) {
-      setCodeInput(normalizeVoiceCode(initialJoinCode));
+      setMode('join');
+      setJoinCode(normalizeVoiceCode(initialJoinCode));
     } else if (defaultRoomCode) {
-      setCodeInput(normalizeVoiceCode(defaultRoomCode));
+      setCreateCode(normalizeVoiceCode(defaultRoomCode));
     }
     if (!nameInput.trim() && (loadSavedVoiceName() || defaultName)) {
       setNameInput(loadSavedVoiceName() || defaultName || '');
@@ -103,13 +108,19 @@ export function VoiceChatModal({
 
   const isConnected = voiceState.status === 'connected';
   const isJoining = voiceState.status === 'joining';
-  const activeCode = isConnected ? voiceState.roomCode : normalizeVoiceCode(codeInput);
+  const selectedCode = normalizeVoiceCode(mode === 'join' ? joinCode : createCode);
+  const activeCode = isConnected ? voiceState.roomCode : selectedCode;
   const totalCount = 1 + voiceState.peers.length;
 
   async function handleJoin(e: React.FormEvent) {
     e.preventDefault();
+    const targetCode = normalizeVoiceCode(mode === 'join' ? joinCode : createCode);
+    if (targetCode.length < 4) {
+      onNotify('warning', 'Enter room code', 'Type or paste the 4–6 character voice code first.');
+      return;
+    }
     const ok = await voiceChat.join({
-      roomCode: codeInput,
+      roomCode: targetCode,
       name: nameInput.trim() || 'Player',
       audioMode,
       micPreset,
@@ -117,11 +128,26 @@ export function VoiceChatModal({
     if (ok) {
       onNotify(
         'success',
-        `Voice Room ${normalizeVoiceCode(codeInput)} joined`,
+        `Voice Room ${targetCode} joined`,
         audioMode === 'pov'
           ? 'Raw POV Media Mode active — share the code with your squad!'
           : 'Standard Call Mode active — share the code with your squad!'
       );
+    }
+  }
+
+  async function handlePasteCode() {
+    try {
+      const text = await navigator.clipboard.readText();
+      const cleaned = normalizeVoiceCode(text);
+      if (cleaned.length >= 4) {
+        setJoinCode(cleaned);
+        onNotify('success', 'Code pasted', cleaned);
+      } else {
+        onNotify('warning', 'No room code found', 'Copy the 6-character code and tap Paste again.');
+      }
+    } catch {
+      onNotify('info', 'Paste manually', 'Long-press the code box to paste your friend’s code.');
     }
   }
 
@@ -237,6 +263,36 @@ export function VoiceChatModal({
                 </div>
               )}
 
+              {/* Clear 2-tab switch: Create Room vs Join with Code */}
+              <div className="relative grid grid-cols-2 p-1 rounded-2xl bg-[#0d0d0d] border border-white/10">
+                <div
+                  aria-hidden="true"
+                  className="pill-glide pointer-events-none absolute top-1 bottom-1 left-1 rounded-xl bg-[#00ffcc]/15 border border-[#00ffcc]/45"
+                  style={{
+                    width: 'calc(50% - 4px)',
+                    transform: mode === 'join' ? 'translateX(100%)' : 'translateX(0%)',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setMode('create')}
+                  className={`relative z-10 py-2 rounded-xl text-xs font-extrabold uppercase tracking-wider cursor-pointer transition-colors ${
+                    mode === 'create' ? 'text-[#00ffcc]' : 'text-neutral-400 hover:text-white'
+                  }`}
+                >
+                  Create Room
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('join')}
+                  className={`relative z-10 py-2 rounded-xl text-xs font-extrabold uppercase tracking-wider cursor-pointer transition-colors ${
+                    mode === 'join' ? 'text-[#00ffcc]' : 'text-neutral-400 hover:text-white'
+                  }`}
+                >
+                  Join with Code
+                </button>
+              </div>
+
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-neutral-400 mb-1.5">
                   Your Name / IGN
@@ -251,31 +307,81 @@ export function VoiceChatModal({
                 />
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">
-                    Voice Room Code
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setCodeInput(generateVoiceCode())}
-                    className="text-[11px] font-bold text-[#00ffcc] hover:underline cursor-pointer"
-                  >
-                    + New Code
-                  </button>
+              {mode === 'create' ? (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">
+                      Your New Voice Room Code
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setCreateCode(generateVoiceCode())}
+                      className="text-[11px] font-bold text-[#00ffcc] hover:underline cursor-pointer"
+                    >
+                      ↻ New Code
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={createCode}
+                      onChange={(e) => setCreateCode(normalizeVoiceCode(e.target.value))}
+                      placeholder="ABC123"
+                      maxLength={6}
+                      className="flex-1 px-3.5 py-3 rounded-xl bg-[#0d0d0d] border border-white/12 text-white font-mono text-lg tracking-[0.28em] text-center uppercase outline-none focus:border-[#00ffcc]/60"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void copyCode()}
+                      className="px-3.5 py-3 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-xs font-bold text-white cursor-pointer shrink-0"
+                      title="Copy code to send to friends"
+                    >
+                      {copiedCode ? 'Copied!' : 'Copy'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-neutral-500 mt-1.5">
+                    Send this code to your friends. On their phone, tap <strong className="text-neutral-300">Join with Code</strong> and paste it.
+                  </p>
                 </div>
-                <input
-                  type="text"
-                  value={codeInput}
-                  onChange={(e) => setCodeInput(normalizeVoiceCode(e.target.value))}
-                  placeholder="ABC123"
-                  maxLength={6}
-                  className="w-full px-3.5 py-3 rounded-xl bg-[#0d0d0d] border border-white/12 text-white font-mono text-lg tracking-[0.28em] text-center uppercase outline-none focus:border-[#00ffcc]/60"
-                />
-                <p className="text-[11px] text-neutral-500 mt-1.5">
-                  Same code as your Squad Room, or generate a new code and send to friends.
-                </p>
-              </div>
+              ) : (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">
+                      Enter Friend&apos;s Voice Code
+                    </label>
+                    {defaultRoomCode && (
+                      <button
+                        type="button"
+                        onClick={() => setJoinCode(normalizeVoiceCode(defaultRoomCode))}
+                        className="text-[11px] font-bold text-[#00ffcc] hover:underline cursor-pointer"
+                      >
+                        Use Room {normalizeVoiceCode(defaultRoomCode)}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={joinCode}
+                      onChange={(e) => setJoinCode(normalizeVoiceCode(e.target.value))}
+                      placeholder="ENTER CODE"
+                      maxLength={6}
+                      autoFocus
+                      className="flex-1 px-3.5 py-3 rounded-xl bg-[#0d0d0d] border border-[#00ffcc]/40 text-white font-mono text-lg tracking-[0.26em] text-center uppercase outline-none focus:border-[#00ffcc]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handlePasteCode()}
+                      className="px-3.5 py-3 rounded-xl bg-[#00ffcc]/15 hover:bg-[#00ffcc]/25 border border-[#00ffcc]/40 text-xs font-extrabold text-[#00ffcc] cursor-pointer shrink-0"
+                    >
+                      Paste
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-neutral-500 mt-1.5">
+                    Type or paste the 6-character code your friend shared — no login needed.
+                  </p>
+                </div>
+              )}
 
               {/* Audio Mode selector */}
               <div className="space-y-2">
@@ -355,10 +461,16 @@ export function VoiceChatModal({
 
               <button
                 type="submit"
-                disabled={isJoining || codeInput.length < 4}
+                disabled={isJoining || selectedCode.length < 4}
                 className="squash-btn w-full py-3.5 rounded-2xl bg-[#00ffcc] hover:bg-[#33ffd6] disabled:opacity-50 text-black text-sm font-extrabold uppercase tracking-wider cursor-pointer"
               >
-                {isJoining ? 'Connecting Mic...' : 'Join Voice Chat (No Login)'}
+                {isJoining
+                  ? 'Connecting Mic...'
+                  : mode === 'join'
+                  ? selectedCode.length >= 4
+                    ? `Join Voice • ${selectedCode}`
+                    : 'Enter Code to Join'
+                  : 'Create & Join Voice'}
               </button>
 
               <div className="rounded-2xl bg-amber-500/8 border border-amber-400/20 p-3 flex gap-2.5">
@@ -375,40 +487,53 @@ export function VoiceChatModal({
           ) : (
             <>
               {/* Invite / Share Bar */}
-              <div className="flex items-center justify-between gap-2 rounded-2xl bg-[#0d1f1b] border border-[#00ffcc]/25 px-3 py-2.5">
-                <div className="min-w-0">
-                  <div className="text-[10px] uppercase tracking-wider text-[#00ffcc]/80 font-bold">
-                    Invite Friends (Zero Login)
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 rounded-2xl bg-[#0d1f1b] border border-[#00ffcc]/25 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-[#00ffcc]/80 font-bold">
+                      Share Code (Friends tap Join with Code)
+                    </div>
+                    <div className="font-mono text-base font-extrabold text-white tracking-[0.22em]">
+                      {voiceState.roomCode}
+                    </div>
                   </div>
-                  <div className="font-mono text-base font-extrabold text-white tracking-[0.22em]">
-                    {voiceState.roomCode}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void copyCode()}
+                      className="p-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-white cursor-pointer"
+                      title="Copy code"
+                    >
+                      {copiedCode ? <Check className="w-4 h-4 text-[#00ffcc]" /> : <Copy className="w-4 h-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void copyInvite()}
+                      className="px-2.5 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-[11px] font-bold text-white cursor-pointer"
+                    >
+                      {copiedLink ? 'Copied!' : 'Link'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void shareInvite()}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-[#00ffcc] hover:bg-[#33ffd6] text-black text-[11px] font-extrabold cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      Add
+                    </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void copyCode()}
-                    className="p-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-white cursor-pointer"
-                    title="Copy code"
-                  >
-                    {copiedCode ? <Check className="w-4 h-4 text-[#00ffcc]" /> : <Copy className="w-4 h-4" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void copyInvite()}
-                    className="px-2.5 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/12 text-[11px] font-bold text-white cursor-pointer"
-                  >
-                    {copiedLink ? 'Copied!' : 'Link'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void shareInvite()}
-                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-[#00ffcc] hover:bg-[#33ffd6] text-black text-[11px] font-extrabold cursor-pointer"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    Add
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    voiceChat.leave();
+                    setMode('join');
+                    setJoinCode('');
+                  }}
+                  className="w-full py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold text-neutral-300 cursor-pointer"
+                >
+                  Have a friend&apos;s code? Leave &amp; Enter Code
+                </button>
               </div>
 
               {/* Participant Tiles (Discord-style grid) */}
