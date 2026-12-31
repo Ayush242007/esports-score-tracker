@@ -14,3 +14,5 @@ android-apk/build/
 *.apk
 *.traineddata
 dist-ios
+
+!public/downloads/EsportsScoreTracker.apk
