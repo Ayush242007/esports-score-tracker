@@ -368,7 +368,10 @@ export function VoiceChatModal({
       }}
     >
       {/* Discord Dark Shell — zero backdrop-blur for silky 60fps on every Android & iPhone */}
-      <div className="w-full sm:max-w-[460px] max-h-[90vh] flex flex-col rounded-t-[26px] sm:rounded-[20px] bg-[#313338] border border-white/10 shadow-2xl overflow-hidden text-[#f2f3f5]">
+      <div
+        data-discord-voice="true"
+        className="w-full sm:max-w-[460px] max-h-[90vh] flex flex-col rounded-t-[26px] sm:rounded-[20px] bg-[#313338] border border-white/10 shadow-2xl overflow-hidden text-[#f2f3f5]"
+      >
         {/* Discord-style Channel Top Header */}
         <div className="flex items-center justify-between gap-2 px-4 py-3 bg-[#2b2d31] border-b border-[#1e1f22] shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">

@@ -320,3 +320,19 @@ html[data-platform="ios"] .text-\[\#00ffcc\] {
 html[data-platform="ios"] .bg-\[\#00ffcc\] {
   background-color: #2ee5b5 !important;
 }
+
+/* Preserve crisp Discord dark inputs & focus ring inside Voice modal on iOS */
+html[data-platform="ios"] [data-discord-voice="true"] input:not([type="checkbox"]):not([type="file"]):not([type="range"]) {
+  background-color: #1e1f22 !important;
+  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  border-radius: 10px !important;
+  color: #f2f3f5 !important;
+}
+html[data-platform="ios"] [data-discord-voice="true"] input:not([type="range"]):focus {
+  background-color: #1e1f22 !important;
+  border-color: #5865f2 !important;
+  box-shadow: 0 0 0 2px rgba(88, 101, 242, 0.35) !important;
+}
+html[data-platform="ios"] [data-discord-voice="true"] > div:first-child {
+  padding-top: 28px !important;
+}
