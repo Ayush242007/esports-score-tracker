@@ -19,7 +19,6 @@ await build({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon.svg'],
       manifest: {
         name: 'Score Tracker',
         short_name: 'ScoreTracker',
@@ -39,6 +38,10 @@ await build({
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        cleanupOutdatedCaches: true,
+        clientsClaim: true,
+        skipWaiting: true,
+        navigateFallback: 'index.html',
       },
     }),
   ],
@@ -61,6 +64,14 @@ const iosHtmlOut = path.join(outDir, 'ios.html');
 const indexHtmlOut = path.join(outDir, 'index.html');
 if (fs.existsSync(iosHtmlOut)) {
   fs.renameSync(iosHtmlOut, indexHtmlOut);
+}
+
+// Fix Workbox precache entry so it caches index.html instead of the renamed ios.html (which 404s)
+const swOut = path.join(outDir, 'sw.js');
+if (fs.existsSync(swOut)) {
+  const swContent = fs.readFileSync(swOut, 'utf8');
+  const patched = swContent.replace(/url:"ios\.html"/g, 'url:"index.html"');
+  fs.writeFileSync(swOut, patched, 'utf8');
 }
 
 console.log('Built iOS Liquid Glass site to:', outDir);
