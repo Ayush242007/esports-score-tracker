@@ -901,25 +901,19 @@ export function App() {
         </div>
       </nav>
 
-      {/* Floating Minimized Voice Pill when connected in background */}
+      {/* Floating Minimized Discord Voice Pill when connected in background (zero blur, 60fps) */}
       {voiceState.status === 'connected' && !voiceModalOpen && (
-        <div className="fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-40 flex items-center gap-2 rounded-full bg-[#0f1f1b]/95 backdrop-blur-md border border-[#00ffcc]/45 shadow-[0_10px_30px_rgba(0,0,0,0.55)] px-2.5 py-1.5">
+        <div className="fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-40 flex items-center gap-2 rounded-full bg-[#232428] border border-[#23a55a]/50 shadow-lg px-2.5 py-1.5">
           <button
             type="button"
             onClick={() => setVoiceModalOpen(true)}
             className="flex items-center gap-2 cursor-pointer"
           >
-            <span
-              className={`w-2.5 h-2.5 rounded-full ${
-                voiceState.mySpeaking || voiceState.peers.some((p) => p.speaking)
-                  ? 'bg-[#00ffcc] animate-ping'
-                  : 'bg-[#00ffcc]'
-              }`}
-            />
-            <span className="text-[11px] font-bold text-white tracking-wide">
-              Voice • {voiceState.roomCode}
+            <span className="w-2.5 h-2.5 rounded-full bg-[#23a55a]" />
+            <span className="text-[11px] font-bold text-[#f2f3f5] tracking-wide">
+              voice-{voiceState.roomCode}
             </span>
-            <span className="text-[10px] font-bold text-[#00ffcc]">
+            <span className="text-[10px] font-bold text-[#23a55a]">
               {1 + voiceState.peers.length}/6
             </span>
           </button>
@@ -927,10 +921,10 @@ export function App() {
             type="button"
             onClick={() => voiceChat.toggleMute()}
             aria-label={voiceState.muted ? 'Unmute microphone' : 'Mute microphone'}
-            className={`p-1.5 rounded-full cursor-pointer ${
+            className={`p-1.5 rounded-full cursor-pointer transition-colors ${
               voiceState.muted || voiceState.deafened
-                ? 'bg-red-500/25 text-red-200'
-                : 'bg-white/10 text-[#00ffcc]'
+                ? 'bg-white text-[#1e1f22]'
+                : 'bg-[#383a40] text-[#f2f3f5]'
             }`}
           >
             {voiceState.muted || voiceState.deafened ? (

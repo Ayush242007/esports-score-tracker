@@ -1,17 +1,14 @@
 /**
  * Zero-Login Discord-Style Voice Chat (PeerJS WebSocket + WebRTC P2P Mesh)
  * ------------------------------------------------------------------------
- * - NO login, NO account, NO ntfy.sh (which blocks POST with HTTP 403 / rate limits).
- * - Atomic 6-slot room discovery using PeerJS Cloud WebSockets (wss://0.peerjs.com):
- *     estv3_<CODE>_s0 .. estv3_<CODE>_s5
- *   PeerJS guarantees unique slot IDs atomically ('unavailable-id' on collision),
- *   so up to 6 friends entering the SAME room code find & connect to each other
- *   in ~1–2 seconds with zero race conditions and zero backend setup.
- * - Dual Audio Routing:
- *   - 'pov' (Raw POV / Media Mode): Routes remote audio through Web Audio API
- *     (GainNode 0-200% boost + DynamicsCompressor -> destination) so audio stays
- *     in Media pipeline where supported for Internal Audio screen recording.
- *   - 'standard': Direct WebRTC <audio> element output.
+ * Performance-tuned for smooth 60fps on BOTH iPhone and budget Android phones:
+ * - Discrete state (`subscribe`) is strictly separated from high-frequency
+ *   audio meters (`subscribeLevels`) so talking NEVER re-renders <App />.
+ * - Audio analyser runs at fftSize=64 every 140ms (and pauses when hidden).
+ * - Immediate cleanup of dead/empty PeerJS calls prevents WebRTC memory leaks.
+ * - Smart probe backoff avoids spamming empty room slots on mobile CPUs.
+ * - Atomic 6-slot PeerJS Cloud WebSockets (estv3_<CODE>_s0..s5) — zero 403s,
+ *   zero login, zero external database needed.
  */
 
 import Peer, { type DataConnection, type MediaConnection } from 'peerjs';
@@ -27,9 +24,7 @@ export interface VoicePeerView {
   status: PeerConnectionStatus;
   muted: boolean;
   deafened: boolean;
-  speaking: boolean;
   volume: number; // 0 to 2 (0% - 200%)
-  level: number; // 0 to 1 live audio level
 }
 
 export interface VoiceStateSnapshot {
@@ -42,11 +37,15 @@ export interface VoiceStateSnapshot {
   deafened: boolean;
   pttEnabled: boolean;
   pttActive: boolean;
-  mySpeaking: boolean;
-  myLevel: number;
   audioMode: VoiceAudioMode;
   micPreset: VoiceMicPreset;
   peers: VoicePeerView[];
+}
+
+export interface VoiceLevelSnapshot {
+  mySpeaking: boolean;
+  myLevel: number;
+  peers: Record<string, { speaking: boolean; level: number }>;
 }
 
 export interface VoiceJoinOptions {
@@ -59,7 +58,8 @@ export interface VoiceJoinOptions {
 const MAX_SLOTS = 6;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const VOICE_NAME_KEY = 'est_voice_name_v1';
-const PROBE_INTERVAL_MS = 4500;
+const BASE_PROBE_INTERVAL_MS = 10000;
+const METER_INTERVAL_MS = 140;
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] },
@@ -156,8 +156,23 @@ function parseSlotIndex(peerId: string): number {
   return m ? Number(m[1]) : -1;
 }
 
+function closeMediaCallQuietly(call: MediaConnection | null | undefined): void {
+  if (!call) return;
+  try {
+    call.close();
+  } catch {
+    // ignore
+  }
+  try {
+    call.peerConnection?.close();
+  } catch {
+    // ignore
+  }
+}
+
 export class VoiceChatEngine {
   private listeners = new Set<(snap: VoiceStateSnapshot) => void>();
+  private levelListeners = new Set<(snap: VoiceLevelSnapshot) => void>();
   private status: VoiceSessionStatus = 'idle';
   private error: string | null = null;
   private roomCode = '';
@@ -182,17 +197,32 @@ export class VoiceChatEngine {
   private localAnalyserData: Uint8Array | null = null;
 
   private peers = new Map<string, InternalPeer>();
-  private probingSlots = new Map<string, number>(); // peerId -> last probe timestamp
+  private pendingCalls = new Map<string, MediaConnection>(); // track outgoing probes for instant cleanup
+  private pendingData = new Map<string, DataConnection>();
+  private probingSlots = new Map<string, number>();
   private probeTimer: number | null = null;
   private meterTimer: number | null = null;
   private hiddenAudioRoot: HTMLDivElement | null = null;
   private joinNonce = 0;
+  private emptyProbeCycles = 0;
 
+  /** Discrete session/peer changes only (safe for App root — never fires on audio meter ticks!) */
   subscribe(listener: (snap: VoiceStateSnapshot) => void): () => void {
     this.listeners.add(listener);
     listener(this.getSnapshot());
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  /** High-frequency speaking/level ticks (subscribe ONLY inside VoiceChatModal!) */
+  subscribeLevels(listener: (snap: VoiceLevelSnapshot) => void): () => void {
+    this.levelListeners.add(listener);
+    listener(this.getLevelSnapshot());
+    this.syncMeterLoopState();
+    return () => {
+      this.levelListeners.delete(listener);
+      this.syncMeterLoopState();
     };
   }
 
@@ -205,9 +235,7 @@ export class VoiceChatEngine {
         status: p.status,
         muted: p.muted,
         deafened: p.deafened,
-        speaking: p.speaking,
         volume: p.volume,
-        level: p.level,
       }));
 
     return {
@@ -220,17 +248,48 @@ export class VoiceChatEngine {
       deafened: this.deafened,
       pttEnabled: this.pttEnabled,
       pttActive: this.pttActive,
-      mySpeaking: this.mySpeaking,
-      myLevel: this.myLevel,
       audioMode: this.audioMode,
       micPreset: this.micPreset,
       peers: peerList,
     };
   }
 
+  getLevelSnapshot(): VoiceLevelSnapshot {
+    const peerLevels: Record<string, { speaking: boolean; level: number }> = {};
+    for (const p of this.peers.values()) {
+      if (p.speaking || p.level > 0.02) {
+        peerLevels[p.peerId] = { speaking: p.speaking, level: p.level };
+      }
+    }
+    return {
+      mySpeaking: this.mySpeaking,
+      myLevel: this.myLevel,
+      peers: peerLevels,
+    };
+  }
+
   private emit(): void {
     const snap = this.getSnapshot();
     this.listeners.forEach((fn) => fn(snap));
+  }
+
+  private emitLevels(): void {
+    if (this.levelListeners.size === 0) return;
+    const snap = this.getLevelSnapshot();
+    this.levelListeners.forEach((fn) => fn(snap));
+  }
+
+  private syncMeterLoopState(): void {
+    const shouldRun = this.status === 'connected' && this.levelListeners.size > 0;
+    if (shouldRun && this.meterTimer === null) {
+      this.meterTimer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        this.sampleAudioLevels();
+      }, METER_INTERVAL_MS);
+    } else if (!shouldRun && this.meterTimer !== null) {
+      window.clearInterval(this.meterTimer);
+      this.meterTimer = null;
+    }
   }
 
   private ensureHiddenAudioRoot(): HTMLDivElement {
@@ -308,10 +367,10 @@ export class VoiceChatEngine {
     this.muted = false;
     this.deafened = false;
     this.pttActive = false;
+    this.emptyProbeCycles = 0;
     saveVoiceName(cleanName);
     this.emit();
 
-    // Must resume AudioContext inside user tap gesture for iOS Safari / Android Chrome
     await this.ensureAudioContext();
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -341,7 +400,6 @@ export class VoiceChatEngine {
     this.setupLocalAnalyser();
     this.applyLocalTrackEnabled();
 
-    // Atomically claim the first free slot (s0..s5) on PeerJS Cloud WebSocket
     const claimed = await this.claimFreeSlot(code, myNonce);
     if (myNonce !== this.joinNonce) return false;
     if (!claimed) {
@@ -356,17 +414,19 @@ export class VoiceChatEngine {
     this.status = 'connected';
     this.error = null;
     this.emit();
+    this.syncMeterLoopState();
 
-    // Immediately connect to all other occupied slots!
+    // Immediately probe all other slots on join
     this.discoverAndConnectPeers(true);
 
-    // Gentle periodic probe so late joiners / reconnecting slots link automatically
+    // Lightweight periodic discovery with gentle backoff so budget Android phones stay cool & lag-free
     this.probeTimer = window.setInterval(() => {
       if (this.status !== 'connected') return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      this.emptyProbeCycles = Math.min(this.emptyProbeCycles + 1, 4);
       this.discoverAndConnectPeers(false);
-    }, PROBE_INTERVAL_MS);
+    }, BASE_PROBE_INTERVAL_MS);
 
-    this.meterTimer = window.setInterval(() => this.sampleAudioLevels(), 90);
     return true;
   }
 
@@ -437,7 +497,12 @@ export class VoiceChatEngine {
                 // ignore
               }
               trySlot(slot + 1);
-            } else if (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'ssl-unavailable') {
+            } else if (
+              type === 'network' ||
+              type === 'server-error' ||
+              type === 'socket-error' ||
+              type === 'ssl-unavailable'
+            ) {
               settled = true;
               window.clearTimeout(timeout);
               try {
@@ -459,26 +524,18 @@ export class VoiceChatEngine {
   private attachPeerListeners(peerInstance: Peer): void {
     peerInstance.on('call', (call) => {
       if (call.peer === this.myPeerId || !this.localStream) return;
+      this.clearPendingProbe(call.peer);
       const meta = (call.metadata || {}) as PeerMeta;
       const remotePeer = this.getOrCreatePeer(call.peer, meta);
 
-      // Avoid double-call glare: if both initiated simultaneously, higher slot keeps outgoing call
       const remoteSlot = parseSlotIndex(call.peer);
       if (remotePeer.mediaCall && remotePeer.mediaCall.open && this.mySlot > remoteSlot) {
-        try {
-          call.close();
-        } catch {
-          // ignore
-        }
+        closeMediaCallQuietly(call);
         return;
       }
 
       if (remotePeer.mediaCall && remotePeer.mediaCall !== call) {
-        try {
-          remotePeer.mediaCall.close();
-        } catch {
-          // ignore
-        }
+        closeMediaCallQuietly(remotePeer.mediaCall);
       }
 
       remotePeer.mediaCall = call;
@@ -498,10 +555,11 @@ export class VoiceChatEngine {
     peerInstance.on('error', (err) => {
       const type = (err as { type?: string })?.type || '';
       if (type === 'peer-unavailable') {
-        // Expected when probing empty room slots (s0..s5) — silently clean up
         const match = /Could not connect to peer\s+([^\s]+)/i.exec(err.message || '');
         if (match?.[1]) {
           const targetId = match[1];
+          // IMMEDIATELY free leaked RTCPeerConnection on empty slots (huge Android RAM/CPU win!)
+          this.clearPendingProbe(targetId);
           const existing = this.peers.get(targetId);
           if (existing && existing.status !== 'connected') {
             this.removePeer(targetId);
@@ -521,6 +579,30 @@ export class VoiceChatEngine {
     });
   }
 
+  private clearPendingProbe(targetId: string): void {
+    const pendingCall = this.pendingCalls.get(targetId);
+    if (pendingCall) {
+      this.pendingCalls.delete(targetId);
+      // Only close if not promoted to an active peer
+      const active = this.peers.get(targetId);
+      if (!active || active.mediaCall !== pendingCall) {
+        closeMediaCallQuietly(pendingCall);
+      }
+    }
+    const pendingData = this.pendingData.get(targetId);
+    if (pendingData) {
+      this.pendingData.delete(targetId);
+      const active = this.peers.get(targetId);
+      if (!active || active.dataConn !== pendingData) {
+        try {
+          pendingData.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
   private discoverAndConnectPeers(initial: boolean): void {
     if (!this.peer || !this.localStream || this.peer.destroyed || !this.peer.open) return;
     const now = Date.now();
@@ -530,16 +612,21 @@ export class VoiceChatEngine {
       const targetId = slotPeerId(this.roomCode, slot);
       const existing = this.peers.get(targetId);
 
-      // Already connected or actively connecting
       if (existing && (existing.status === 'connected' || existing.status === 'connecting')) {
         continue;
       }
 
-      // On initial join, probe EVERY slot (lower + higher) so we find anyone immediately!
-      // Afterwards, re-probe higher slots only slowly so empty rooms stay super lightweight.
+      // After initial join, only lower slots are actively re-probed (late joiners always probe all slots on join!)
+      // Exception: if alone, gently re-check slots every ~20s in case a peer recovered from sleep.
+      if (!initial && slot > this.mySlot && this.peers.size > 0) {
+        continue;
+      }
+
       const lastProbe = this.probingSlots.get(targetId) || 0;
-      const minGap = initial ? 0 : slot < this.mySlot ? PROBE_INTERVAL_MS : PROBE_INTERVAL_MS * 2;
-      if (now - lastProbe < minGap) continue;
+      const backoffMs = initial
+        ? 0
+        : BASE_PROBE_INTERVAL_MS + (slot > this.mySlot ? this.emptyProbeCycles * 3000 : 0);
+      if (now - lastProbe < backoffMs) continue;
 
       this.probingSlots.set(targetId, now);
       this.initiatePeerConnection(targetId);
@@ -548,6 +635,8 @@ export class VoiceChatEngine {
 
   private initiatePeerConnection(targetId: string): void {
     if (!this.peer || !this.localStream || this.peer.destroyed || !this.peer.open) return;
+    this.clearPendingProbe(targetId);
+
     const myMeta: PeerMeta = {
       name: this.myName,
       muted: this.isEffectivelyMuted(),
@@ -557,10 +646,28 @@ export class VoiceChatEngine {
     try {
       const dataConn = this.peer.connect(targetId, { metadata: myMeta, reliable: true });
       const call = this.peer.call(targetId, this.localStream, { metadata: myMeta });
-      if (!call) return;
+      if (!call) {
+        try {
+          dataConn.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
 
-      // Do NOT add to visible peers list until remote actually responds/streams (avoids ghost tiles!)
+      this.pendingData.set(targetId, dataConn);
+      this.pendingCalls.set(targetId, call);
+
+      // Auto-cleanup if target slot stays silent after 6s so no WebRTC connections leak
+      const cleanupTimer = window.setTimeout(() => {
+        if (this.pendingCalls.get(targetId) === call) {
+          this.clearPendingProbe(targetId);
+        }
+      }, 6000);
+
       dataConn.on('open', () => {
+        window.clearTimeout(cleanupTimer);
+        this.pendingData.delete(targetId);
         const rp = this.getOrCreatePeer(targetId);
         this.wireDataConn(rp, dataConn);
         this.sendStateToPeer(rp);
@@ -568,28 +675,35 @@ export class VoiceChatEngine {
       });
 
       call.on('stream', (remoteStream) => {
+        window.clearTimeout(cleanupTimer);
+        this.pendingCalls.delete(targetId);
         const rp = this.getOrCreatePeer(targetId);
         rp.mediaCall = call;
         this.wireMediaCall(rp, call);
         rp.stream = remoteStream;
         rp.status = 'connected';
+        this.emptyProbeCycles = 0;
         this.routePeerStream(rp);
         this.emit();
       });
 
       call.on('close', () => {
-        if (this.peers.has(targetId)) {
+        window.clearTimeout(cleanupTimer);
+        this.pendingCalls.delete(targetId);
+        if (this.peers.get(targetId)?.mediaCall === call) {
           this.removePeer(targetId);
         }
       });
 
       call.on('error', () => {
-        if (this.peers.has(targetId)) {
+        window.clearTimeout(cleanupTimer);
+        this.clearPendingProbe(targetId);
+        if (this.peers.get(targetId)?.mediaCall === call) {
           this.removePeer(targetId);
         }
       });
     } catch {
-      // ignore empty slot errors
+      this.clearPendingProbe(targetId);
     }
   }
 
@@ -726,6 +840,12 @@ export class VoiceChatEngine {
       this.meterTimer = null;
     }
 
+    for (const id of Array.from(this.pendingCalls.keys())) {
+      this.clearPendingProbe(id);
+    }
+    this.pendingCalls.clear();
+    this.pendingData.clear();
+
     for (const peer of this.peers.values()) {
       this.disposePeerResources(peer);
     }
@@ -751,6 +871,7 @@ export class VoiceChatEngine {
     this.myLevel = 0;
     this.pttActive = false;
     this.emit();
+    this.emitLevels();
   }
 
   private stopLocalMedia(): void {
@@ -779,8 +900,8 @@ export class VoiceChatEngine {
     try {
       const src = this.audioCtx.createMediaStreamSource(this.localStream);
       const analyser = this.audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.6;
+      analyser.fftSize = 64; // ultra-lightweight for smooth Android 60fps
+      analyser.smoothingTimeConstant = 0.5;
       src.connect(analyser);
       this.localSource = src;
       this.localAnalyser = analyser;
@@ -928,7 +1049,6 @@ export class VoiceChatEngine {
 
     const useWebAudio = this.audioMode === 'pov' && this.audioCtx && this.compressorNode;
     if (useWebAudio && this.audioCtx && this.compressorNode) {
-      // Keep raw <audio> muted so ALL output runs through Web Audio Media pipeline
       peer.audioEl.muted = true;
       peer.audioEl.volume = 0;
       void peer.audioEl.play().catch(() => {});
@@ -937,8 +1057,8 @@ export class VoiceChatEngine {
         const src = this.audioCtx.createMediaStreamSource(peer.stream);
         const gain = this.audioCtx.createGain();
         const analyser = this.audioCtx.createAnalyser();
-        analyser.fftSize = 256;
-        analyser.smoothingTimeConstant = 0.55;
+        analyser.fftSize = 64;
+        analyser.smoothingTimeConstant = 0.5;
 
         src.connect(analyser);
         analyser.connect(gain);
@@ -985,8 +1105,8 @@ export class VoiceChatEngine {
       let sum = 0;
       for (let i = 0; i < this.localAnalyserData.length; i++) sum += this.localAnalyserData[i];
       const clamped = Math.min(1, sum / this.localAnalyserData.length / 128);
-      const speaking = clamped > 0.11;
-      if (speaking !== this.mySpeaking || Math.abs(clamped - this.myLevel) > 0.08) {
+      const speaking = clamped > 0.1;
+      if (speaking !== this.mySpeaking || Math.abs(clamped - this.myLevel) > 0.12) {
         this.mySpeaking = speaking;
         this.myLevel = clamped;
         changed = true;
@@ -1003,8 +1123,8 @@ export class VoiceChatEngine {
         let sum = 0;
         for (let i = 0; i < peer.analyserData.length; i++) sum += peer.analyserData[i];
         const clamped = Math.min(1, sum / peer.analyserData.length / 128);
-        const speaking = clamped > 0.09;
-        if (speaking !== peer.speaking || Math.abs(clamped - peer.level) > 0.08) {
+        const speaking = clamped > 0.08;
+        if (speaking !== peer.speaking || Math.abs(clamped - peer.level) > 0.12) {
           peer.speaking = speaking;
           peer.level = clamped;
           changed = true;
@@ -1016,7 +1136,9 @@ export class VoiceChatEngine {
       }
     }
 
-    if (changed) this.emit();
+    if (changed) {
+      this.emitLevels();
+    }
   }
 
   private removePeer(peerId: string): void {
@@ -1025,14 +1147,11 @@ export class VoiceChatEngine {
     this.disposePeerResources(peer);
     this.peers.delete(peerId);
     this.emit();
+    this.emitLevels();
   }
 
   private disposePeerResources(peer: InternalPeer): void {
-    try {
-      peer.mediaCall?.close();
-    } catch {
-      // ignore
-    }
+    closeMediaCallQuietly(peer.mediaCall);
     try {
       peer.dataConn?.close();
     } catch {
