@@ -1,16 +1,20 @@
 /**
- * Zero-Login Discord-Style Voice Chat (WebRTC P2P Mesh)
- * -----------------------------------------------------
- * - NO login, NO account, NO paid server required.
- * - Signaling: free CORS-open ntfy.sh SSE + BroadcastChannel for same-device testing.
- * - Chunked signaling automatically handles any SDP size cleanly under ntfy's 4 KB limit.
+ * Zero-Login Discord-Style Voice Chat (PeerJS WebSocket + WebRTC P2P Mesh)
+ * ------------------------------------------------------------------------
+ * - NO login, NO account, NO ntfy.sh (which blocks POST with HTTP 403 / rate limits).
+ * - Atomic 6-slot room discovery using PeerJS Cloud WebSockets (wss://0.peerjs.com):
+ *     estv3_<CODE>_s0 .. estv3_<CODE>_s5
+ *   PeerJS guarantees unique slot IDs atomically ('unavailable-id' on collision),
+ *   so up to 6 friends entering the SAME room code find & connect to each other
+ *   in ~1–2 seconds with zero race conditions and zero backend setup.
  * - Dual Audio Routing:
- *   - 'pov' (Raw POV / Media Mode): Routes remote streams through Web Audio API
- *     (GainNode 0-200% boost + DynamicsCompressor -> destination) so audio behaves
- *     like Media output rather than forcing call-stream ducking where supported,
- *     ideal for Internal Audio screen recording alongside game sound.
- *   - 'standard': Classic WebRTC <audio> element output.
+ *   - 'pov' (Raw POV / Media Mode): Routes remote audio through Web Audio API
+ *     (GainNode 0-200% boost + DynamicsCompressor -> destination) so audio stays
+ *     in Media pipeline where supported for Internal Audio screen recording.
+ *   - 'standard': Direct WebRTC <audio> element output.
  */
+
+import Peer, { type DataConnection, type MediaConnection } from 'peerjs';
 
 export type VoiceAudioMode = 'pov' | 'standard';
 export type VoiceMicPreset = 'clear' | 'raw';
@@ -25,7 +29,7 @@ export interface VoicePeerView {
   deafened: boolean;
   speaking: boolean;
   volume: number; // 0 to 2 (0% - 200%)
-  level: number; // 0 to 1 live mic/audio meter
+  level: number; // 0 to 1 live audio level
 }
 
 export interface VoiceStateSnapshot {
@@ -52,76 +56,41 @@ export interface VoiceJoinOptions {
   micPreset: VoiceMicPreset;
 }
 
-const NTFY_BASE = 'https://ntfy.sh';
-const MAX_SIGNAL_BYTES = 3400; // safely below ntfy.sh 4096-byte body limit
-const PEER_STALE_MS = 28000;
-const HEARTBEAT_MS = 8000;
+const MAX_SLOTS = 6;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const VOICE_NAME_KEY = 'est_voice_name_v1';
+const PROBE_INTERVAL_MS = 4500;
 
 const ICE_SERVERS: RTCIceServer[] = [
-  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] },
   { urls: ['stun:stun.cloudflare.com:3478'] },
+  { urls: ['stun:global.stun.twilio.com:3478'] },
 ];
 
-type SignalPayload =
-  | {
-      type: 'join' | 'ping';
-      from: string;
-      name: string;
-      muted: boolean;
-      deafened: boolean;
-      ts: number;
-    }
-  | {
-      type: 'state';
-      from: string;
-      name: string;
-      muted: boolean;
-      deafened: boolean;
-      ts: number;
-    }
-  | {
-      type: 'leave';
-      from: string;
-      ts: number;
-    }
-  | {
-      type: 'offer' | 'answer';
-      from: string;
-      to: string;
-      name: string;
-      sdp: RTCSessionDescriptionInit;
-      ts: number;
-    }
-  | {
-      type: 'ice';
-      from: string;
-      to: string;
-      candidate: RTCIceCandidateInit;
-      ts: number;
-    };
+interface PeerMeta {
+  name?: string;
+  muted?: boolean;
+  deafened?: boolean;
+}
 
-interface ChunkEnvelope {
-  _vchunk: 1;
-  id: string;
-  idx: number;
-  total: number;
-  data: string;
+interface DataStateMsg {
+  type: 'state';
+  name: string;
+  muted: boolean;
+  deafened: boolean;
 }
 
 interface InternalPeer {
   peerId: string;
   name: string;
-  pc: RTCPeerConnection;
   status: PeerConnectionStatus;
   muted: boolean;
   deafened: boolean;
   speaking: boolean;
   volume: number;
   level: number;
-  lastSeen: number;
-  pendingIce: RTCIceCandidateInit[];
+  mediaCall: MediaConnection | null;
+  dataConn: DataConnection | null;
   stream: MediaStream | null;
   audioEl: HTMLAudioElement | null;
   sourceNode: MediaStreamAudioSourceNode | null;
@@ -178,15 +147,13 @@ export function getVoiceInviteLink(roomCode: string): string {
   }
 }
 
-function makePeerId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `vp_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-  }
-  return `vp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+function slotPeerId(roomCode: string, slot: number): string {
+  return `estv3_${normalizeVoiceCode(roomCode)}_s${slot}`;
 }
 
-function voiceTopic(roomCode: string): string {
-  return `est_voice_sig_${normalizeVoiceCode(roomCode)}_v1`;
+function parseSlotIndex(peerId: string): number {
+  const m = /_s(\d+)$/.exec(peerId);
+  return m ? Number(m[1]) : -1;
 }
 
 export class VoiceChatEngine {
@@ -194,7 +161,8 @@ export class VoiceChatEngine {
   private status: VoiceSessionStatus = 'idle';
   private error: string | null = null;
   private roomCode = '';
-  private myPeerId = makePeerId();
+  private myPeerId = '';
+  private mySlot = -1;
   private myName = '';
   private muted = false;
   private deafened = false;
@@ -205,6 +173,7 @@ export class VoiceChatEngine {
   private audioMode: VoiceAudioMode = 'pov';
   private micPreset: VoiceMicPreset = 'clear';
 
+  private peer: Peer | null = null;
   private localStream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
   private compressorNode: DynamicsCompressorNode | null = null;
@@ -213,13 +182,11 @@ export class VoiceChatEngine {
   private localAnalyserData: Uint8Array | null = null;
 
   private peers = new Map<string, InternalPeer>();
-  private chunkBuffers = new Map<string, { parts: string[]; total: number; ts: number }>();
-
-  private eventSource: EventSource | null = null;
-  private broadcast: BroadcastChannel | null = null;
-  private heartbeatTimer: number | null = null;
+  private probingSlots = new Map<string, number>(); // peerId -> last probe timestamp
+  private probeTimer: number | null = null;
   private meterTimer: number | null = null;
   private hiddenAudioRoot: HTMLDivElement | null = null;
+  private joinNonce = 0;
 
   subscribe(listener: (snap: VoiceStateSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -329,15 +296,13 @@ export class VoiceChatEngine {
       return false;
     }
 
-    if (this.status === 'connected' || this.status === 'joining') {
-      this.leave();
-    }
+    this.leave();
+    const myNonce = ++this.joinNonce;
 
     this.status = 'joining';
     this.error = null;
     this.roomCode = code;
     this.myName = cleanName;
-    this.myPeerId = makePeerId();
     this.audioMode = opts.audioMode;
     this.micPreset = opts.micPreset;
     this.muted = false;
@@ -364,86 +329,431 @@ export class VoiceChatEngine {
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       this.error = /denied|permission|notallowed/i.test(msg)
-        ? 'Microphone permission denied. Allow mic access in browser settings and try again.'
+        ? 'Microphone permission denied. Allow mic access in Settings/Browser and try again.'
         : 'Could not start microphone. Check if another app is locking the mic.';
       this.status = 'error';
       this.emit();
       return false;
     }
 
+    if (myNonce !== this.joinNonce) return false;
+
     this.setupLocalAnalyser();
     this.applyLocalTrackEnabled();
-    this.openSignaling();
+
+    // Atomically claim the first free slot (s0..s5) on PeerJS Cloud WebSocket
+    const claimed = await this.claimFreeSlot(code, myNonce);
+    if (myNonce !== this.joinNonce) return false;
+    if (!claimed) {
+      this.stopLocalMedia();
+      this.status = 'error';
+      this.error =
+        this.error || 'Could not join voice room (room full or connection blocked). Try again.';
+      this.emit();
+      return false;
+    }
 
     this.status = 'connected';
+    this.error = null;
     this.emit();
 
-    // Broadcast join immediately so anyone already in the room connects right away
-    this.sendSignal({
-      type: 'join',
-      from: this.myPeerId,
-      name: this.myName,
-      muted: this.muted || this.deafened,
-      deafened: this.deafened,
-      ts: Date.now(),
-    });
+    // Immediately connect to all other occupied slots!
+    this.discoverAndConnectPeers(true);
 
-    this.heartbeatTimer = window.setInterval(() => {
+    // Gentle periodic probe so late joiners / reconnecting slots link automatically
+    this.probeTimer = window.setInterval(() => {
       if (this.status !== 'connected') return;
-      this.sendSignal({
-        type: 'ping',
-        from: this.myPeerId,
-        name: this.myName,
-        muted: this.isEffectivelyMuted(),
-        deafened: this.deafened,
-        ts: Date.now(),
-      });
-      this.pruneStalePeers();
-    }, HEARTBEAT_MS);
+      this.discoverAndConnectPeers(false);
+    }, PROBE_INTERVAL_MS);
 
     this.meterTimer = window.setInterval(() => this.sampleAudioLevels(), 90);
-
     return true;
   }
 
-  leave(): void {
-    if (this.roomCode && this.status === 'connected') {
-      this.sendSignal({
-        type: 'leave',
-        from: this.myPeerId,
-        ts: Date.now(),
+  private claimFreeSlot(roomCode: string, myNonce: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const trySlot = (slot: number) => {
+        if (myNonce !== this.joinNonce) {
+          resolve(false);
+          return;
+        }
+        if (slot >= MAX_SLOTS) {
+          this.error = `Voice room ${roomCode} is full (max ${MAX_SLOTS} players).`;
+          resolve(false);
+          return;
+        }
+
+        const candidateId = slotPeerId(roomCode, slot);
+        let settled = false;
+        let peerInstance: Peer;
+
+        try {
+          peerInstance = new Peer(candidateId, {
+            host: '0.peerjs.com',
+            port: 443,
+            path: '/',
+            secure: true,
+            debug: 0,
+            config: { iceServers: ICE_SERVERS },
+          });
+        } catch {
+          this.error = 'Could not initialize WebRTC voice engine.';
+          resolve(false);
+          return;
+        }
+
+        const timeout = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try {
+            peerInstance.destroy();
+          } catch {
+            // ignore
+          }
+          this.error = 'Voice server timeout. Check your internet connection and retry.';
+          resolve(false);
+        }, 8000);
+
+        peerInstance.once('open', (id) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timeout);
+          this.peer = peerInstance;
+          this.myPeerId = id;
+          this.mySlot = slot;
+          this.attachPeerListeners(peerInstance);
+          resolve(true);
+        });
+
+        peerInstance.on('error', (err) => {
+          const type = (err as { type?: string })?.type || '';
+          if (!settled) {
+            if (type === 'unavailable-id') {
+              settled = true;
+              window.clearTimeout(timeout);
+              try {
+                peerInstance.destroy();
+              } catch {
+                // ignore
+              }
+              trySlot(slot + 1);
+            } else if (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'ssl-unavailable') {
+              settled = true;
+              window.clearTimeout(timeout);
+              try {
+                peerInstance.destroy();
+              } catch {
+                // ignore
+              }
+              this.error = 'Could not reach voice server. Check internet and try again.';
+              resolve(false);
+            }
+          }
+        });
+      };
+
+      trySlot(0);
+    });
+  }
+
+  private attachPeerListeners(peerInstance: Peer): void {
+    peerInstance.on('call', (call) => {
+      if (call.peer === this.myPeerId || !this.localStream) return;
+      const meta = (call.metadata || {}) as PeerMeta;
+      const remotePeer = this.getOrCreatePeer(call.peer, meta);
+
+      // Avoid double-call glare: if both initiated simultaneously, higher slot keeps outgoing call
+      const remoteSlot = parseSlotIndex(call.peer);
+      if (remotePeer.mediaCall && remotePeer.mediaCall.open && this.mySlot > remoteSlot) {
+        try {
+          call.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (remotePeer.mediaCall && remotePeer.mediaCall !== call) {
+        try {
+          remotePeer.mediaCall.close();
+        } catch {
+          // ignore
+        }
+      }
+
+      remotePeer.mediaCall = call;
+      call.answer(this.localStream);
+      this.wireMediaCall(remotePeer, call);
+      this.emit();
+    });
+
+    peerInstance.on('connection', (conn) => {
+      if (conn.peer === this.myPeerId) return;
+      const meta = (conn.metadata || {}) as PeerMeta;
+      const remotePeer = this.getOrCreatePeer(conn.peer, meta);
+      this.wireDataConn(remotePeer, conn);
+      this.emit();
+    });
+
+    peerInstance.on('error', (err) => {
+      const type = (err as { type?: string })?.type || '';
+      if (type === 'peer-unavailable') {
+        // Expected when probing empty room slots (s0..s5) — silently clean up
+        const match = /Could not connect to peer\s+([^\s]+)/i.exec(err.message || '');
+        if (match?.[1]) {
+          const targetId = match[1];
+          const existing = this.peers.get(targetId);
+          if (existing && existing.status !== 'connected') {
+            this.removePeer(targetId);
+          }
+        }
+      }
+    });
+
+    peerInstance.on('disconnected', () => {
+      if (this.status === 'connected' && this.peer && !this.peer.destroyed) {
+        try {
+          this.peer.reconnect();
+        } catch {
+          // ignore
+        }
+      }
+    });
+  }
+
+  private discoverAndConnectPeers(initial: boolean): void {
+    if (!this.peer || !this.localStream || this.peer.destroyed || !this.peer.open) return;
+    const now = Date.now();
+
+    for (let slot = 0; slot < MAX_SLOTS; slot++) {
+      if (slot === this.mySlot) continue;
+      const targetId = slotPeerId(this.roomCode, slot);
+      const existing = this.peers.get(targetId);
+
+      // Already connected or actively connecting
+      if (existing && (existing.status === 'connected' || existing.status === 'connecting')) {
+        continue;
+      }
+
+      // On initial join, probe EVERY slot (lower + higher) so we find anyone immediately!
+      // Afterwards, re-probe higher slots only slowly so empty rooms stay super lightweight.
+      const lastProbe = this.probingSlots.get(targetId) || 0;
+      const minGap = initial ? 0 : slot < this.mySlot ? PROBE_INTERVAL_MS : PROBE_INTERVAL_MS * 2;
+      if (now - lastProbe < minGap) continue;
+
+      this.probingSlots.set(targetId, now);
+      this.initiatePeerConnection(targetId);
+    }
+  }
+
+  private initiatePeerConnection(targetId: string): void {
+    if (!this.peer || !this.localStream || this.peer.destroyed || !this.peer.open) return;
+    const myMeta: PeerMeta = {
+      name: this.myName,
+      muted: this.isEffectivelyMuted(),
+      deafened: this.deafened,
+    };
+
+    try {
+      const dataConn = this.peer.connect(targetId, { metadata: myMeta, reliable: true });
+      const call = this.peer.call(targetId, this.localStream, { metadata: myMeta });
+      if (!call) return;
+
+      // Do NOT add to visible peers list until remote actually responds/streams (avoids ghost tiles!)
+      dataConn.on('open', () => {
+        const rp = this.getOrCreatePeer(targetId);
+        this.wireDataConn(rp, dataConn);
+        this.sendStateToPeer(rp);
+        this.emit();
       });
+
+      call.on('stream', (remoteStream) => {
+        const rp = this.getOrCreatePeer(targetId);
+        rp.mediaCall = call;
+        this.wireMediaCall(rp, call);
+        rp.stream = remoteStream;
+        rp.status = 'connected';
+        this.routePeerStream(rp);
+        this.emit();
+      });
+
+      call.on('close', () => {
+        if (this.peers.has(targetId)) {
+          this.removePeer(targetId);
+        }
+      });
+
+      call.on('error', () => {
+        if (this.peers.has(targetId)) {
+          this.removePeer(targetId);
+        }
+      });
+    } catch {
+      // ignore empty slot errors
+    }
+  }
+
+  private getOrCreatePeer(peerId: string, meta?: PeerMeta): InternalPeer {
+    let existing = this.peers.get(peerId);
+    if (existing) {
+      if (meta?.name) existing.name = meta.name.slice(0, 28);
+      if (typeof meta?.muted === 'boolean') existing.muted = meta.muted;
+      if (typeof meta?.deafened === 'boolean') existing.deafened = meta.deafened;
+      return existing;
     }
 
-    if (this.heartbeatTimer !== null) {
-      window.clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
+    const slot = parseSlotIndex(peerId);
+    existing = {
+      peerId,
+      name: meta?.name?.slice(0, 28) || (slot >= 0 ? `Player ${slot + 1}` : 'Player'),
+      status: 'connecting',
+      muted: Boolean(meta?.muted),
+      deafened: Boolean(meta?.deafened),
+      speaking: false,
+      volume: 1,
+      level: 0,
+      mediaCall: null,
+      dataConn: null,
+      stream: null,
+      audioEl: null,
+      sourceNode: null,
+      gainNode: null,
+      analyser: null,
+      analyserData: null,
+    };
+    this.peers.set(peerId, existing);
+    return existing;
+  }
+
+  private wireMediaCall(peer: InternalPeer, call: MediaConnection): void {
+    call.on('stream', (remoteStream) => {
+      peer.stream = remoteStream;
+      peer.status = 'connected';
+      this.routePeerStream(peer);
+      this.emit();
+    });
+
+    call.on('close', () => {
+      if (peer.mediaCall === call) {
+        this.removePeer(peer.peerId);
+      }
+    });
+
+    call.on('error', () => {
+      if (peer.mediaCall === call) {
+        peer.status = 'failed';
+        this.emit();
+      }
+    });
+
+    const pc = call.peerConnection;
+    if (pc) {
+      pc.onconnectionstatechange = () => {
+        const s = pc.connectionState;
+        if (s === 'connected') peer.status = 'connected';
+        else if (s === 'connecting' || s === 'new') peer.status = 'connecting';
+        else if (s === 'disconnected') peer.status = 'disconnected';
+        else if (s === 'failed' || s === 'closed') {
+          this.removePeer(peer.peerId);
+          return;
+        }
+        this.emit();
+      };
+    }
+  }
+
+  private wireDataConn(peer: InternalPeer, conn: DataConnection): void {
+    if (peer.dataConn && peer.dataConn !== conn) {
+      try {
+        peer.dataConn.close();
+      } catch {
+        // ignore
+      }
+    }
+    peer.dataConn = conn;
+
+    conn.on('open', () => {
+      this.sendStateToPeer(peer);
+    });
+
+    conn.on('data', (raw) => {
+      const msg = raw as Partial<DataStateMsg>;
+      if (msg && msg.type === 'state') {
+        if (typeof msg.name === 'string' && msg.name.trim()) {
+          peer.name = msg.name.trim().slice(0, 28);
+        }
+        if (typeof msg.muted === 'boolean') peer.muted = msg.muted;
+        if (typeof msg.deafened === 'boolean') peer.deafened = msg.deafened;
+        this.emit();
+      }
+    });
+
+    conn.on('close', () => {
+      if (peer.dataConn === conn) peer.dataConn = null;
+    });
+  }
+
+  private sendStateToPeer(peer: InternalPeer): void {
+    if (!peer.dataConn || !peer.dataConn.open) return;
+    const msg: DataStateMsg = {
+      type: 'state',
+      name: this.myName,
+      muted: this.isEffectivelyMuted(),
+      deafened: this.deafened,
+    };
+    try {
+      peer.dataConn.send(msg);
+    } catch {
+      // ignore
+    }
+  }
+
+  private broadcastState(): void {
+    for (const peer of this.peers.values()) {
+      this.sendStateToPeer(peer);
+    }
+  }
+
+  leave(): void {
+    this.joinNonce += 1;
+
+    if (this.probeTimer !== null) {
+      window.clearInterval(this.probeTimer);
+      this.probeTimer = null;
     }
     if (this.meterTimer !== null) {
       window.clearInterval(this.meterTimer);
       this.meterTimer = null;
     }
 
-    try {
-      this.eventSource?.close();
-    } catch {
-      // ignore
-    }
-    this.eventSource = null;
-
-    try {
-      this.broadcast?.close();
-    } catch {
-      // ignore
-    }
-    this.broadcast = null;
-
     for (const peer of this.peers.values()) {
       this.disposePeerResources(peer);
     }
     this.peers.clear();
-    this.chunkBuffers.clear();
+    this.probingSlots.clear();
 
+    if (this.peer) {
+      try {
+        this.peer.destroy();
+      } catch {
+        // ignore
+      }
+      this.peer = null;
+    }
+
+    this.stopLocalMedia();
+
+    this.status = 'idle';
+    this.error = null;
+    this.myPeerId = '';
+    this.mySlot = -1;
+    this.mySpeaking = false;
+    this.myLevel = 0;
+    this.pttActive = false;
+    this.emit();
+  }
+
+  private stopLocalMedia(): void {
     try {
       this.localSource?.disconnect();
     } catch {
@@ -457,13 +767,6 @@ export class VoiceChatEngine {
       this.localStream.getTracks().forEach((t) => t.stop());
       this.localStream = null;
     }
-
-    this.status = 'idle';
-    this.error = null;
-    this.mySpeaking = false;
-    this.myLevel = 0;
-    this.pttActive = false;
-    this.emit();
   }
 
   private setupLocalAnalyser(): void {
@@ -483,7 +786,7 @@ export class VoiceChatEngine {
       this.localAnalyser = analyser;
       this.localAnalyserData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
     } catch {
-      // ignore if analyser fails
+      // ignore
     }
   }
 
@@ -502,18 +805,6 @@ export class VoiceChatEngine {
     }
   }
 
-  private broadcastState(): void {
-    if (this.status !== 'connected') return;
-    this.sendSignal({
-      type: 'state',
-      from: this.myPeerId,
-      name: this.myName,
-      muted: this.isEffectivelyMuted(),
-      deafened: this.deafened,
-      ts: Date.now(),
-    });
-  }
-
   toggleMute(): void {
     if (this.deafened) {
       this.deafened = false;
@@ -529,9 +820,7 @@ export class VoiceChatEngine {
 
   toggleDeafen(): void {
     this.deafened = !this.deafened;
-    if (this.deafened) {
-      this.muted = true;
-    }
+    if (this.deafened) this.muted = true;
     this.applyLocalTrackEnabled();
     this.applyAllRemoteVolumes();
     this.broadcastState();
@@ -547,8 +836,7 @@ export class VoiceChatEngine {
   }
 
   setPttPressed(pressed: boolean): void {
-    if (!this.pttEnabled) return;
-    if (this.pttActive === pressed) return;
+    if (!this.pttEnabled || this.pttActive === pressed) return;
     this.pttActive = pressed;
     if (pressed && this.deafened) this.deafened = false;
     if (pressed && this.muted) this.muted = false;
@@ -593,9 +881,10 @@ export class VoiceChatEngine {
       if (!newTrack) return;
       newTrack.enabled = !this.isEffectivelyMuted();
 
-      // Replace outgoing track on every active RTCPeerConnection smoothly (no reconnect drop)
       for (const peer of this.peers.values()) {
-        const sender = peer.pc.getSenders().find((s) => s.track?.kind === 'audio');
+        const sender = peer.mediaCall?.peerConnection
+          ?.getSenders()
+          .find((s) => s.track?.kind === 'audio');
         if (sender) {
           await sender.replaceTrack(newTrack);
         }
@@ -605,362 +894,14 @@ export class VoiceChatEngine {
       this.localStream = nextStream;
       this.setupLocalAnalyser();
     } catch {
-      // keep existing stream if constraints fail
+      // keep existing track
     }
     this.emit();
-  }
-
-  private openSignaling(): void {
-    const topic = voiceTopic(this.roomCode);
-
-    // Same-device instant signaling (great for dual-tab testing)
-    try {
-      if (typeof BroadcastChannel !== 'undefined') {
-        this.broadcast = new BroadcastChannel(`est_voice_${normalizeVoiceCode(this.roomCode)}`);
-        this.broadcast.onmessage = (ev) => {
-          if (typeof ev.data === 'string') this.handleRawEnvelope(ev.data);
-        };
-      }
-    } catch {
-      // ignore
-    }
-
-    // Remote SSE signaling via ntfy.sh
-    if (typeof EventSource !== 'undefined') {
-      try {
-        this.eventSource = new EventSource(`${NTFY_BASE}/${topic}/sse`);
-        this.eventSource.onmessage = (ev) => {
-          try {
-            const env = JSON.parse(ev.data) as { event?: string; message?: string };
-            if (env.event === 'message' && env.message) {
-              this.handleRawEnvelope(env.message);
-            }
-          } catch {
-            // ignore bad frames
-          }
-        };
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  private sendSignal(payload: SignalPayload): void {
-    const json = JSON.stringify(payload);
-    const enc = new TextEncoder();
-    const bytes = enc.encode(json);
-
-    if (bytes.length <= MAX_SIGNAL_BYTES) {
-      this.postRawMessage(json);
-      return;
-    }
-
-    // Lossless chunking for oversized SDPs so ntfy's 4 KB limit never truncates offers/answers
-    const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    const chunkCharLen = 2200;
-    const parts: string[] = [];
-    for (let i = 0; i < json.length; i += chunkCharLen) {
-      parts.push(json.slice(i, i + chunkCharLen));
-    }
-    parts.forEach((data, idx) => {
-      const chunk: ChunkEnvelope = { _vchunk: 1, id, idx, total: parts.length, data };
-      this.postRawMessage(JSON.stringify(chunk));
-    });
-  }
-
-  private postRawMessage(raw: string): void {
-    try {
-      this.broadcast?.postMessage(raw);
-    } catch {
-      // ignore
-    }
-    const topic = voiceTopic(this.roomCode);
-    void fetch(`${NTFY_BASE}/${topic}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: raw,
-    }).catch(() => {
-      // transient network drop
-    });
-  }
-
-  private handleRawEnvelope(raw: string): void {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return;
-    }
-
-    if (parsed && typeof parsed === 'object' && (parsed as ChunkEnvelope)._vchunk === 1) {
-      const c = parsed as ChunkEnvelope;
-      const now = Date.now();
-      // Cleanup stale incomplete chunks
-      for (const [k, buf] of this.chunkBuffers.entries()) {
-        if (now - buf.ts > 15000) this.chunkBuffers.delete(k);
-      }
-      let buf = this.chunkBuffers.get(c.id);
-      if (!buf) {
-        buf = { parts: new Array(c.total).fill(''), total: c.total, ts: now };
-        this.chunkBuffers.set(c.id, buf);
-      }
-      buf.parts[c.idx] = c.data;
-      if (buf.parts.every((p) => p !== '')) {
-        this.chunkBuffers.delete(c.id);
-        this.handleRawEnvelope(buf.parts.join(''));
-      }
-      return;
-    }
-
-    const msg = parsed as SignalPayload;
-    if (!msg || typeof msg !== 'object' || !msg.from || msg.from === this.myPeerId) return;
-    // Ignore stale buffered messages older than 20s
-    if (msg.ts && Date.now() - msg.ts > 20000) return;
-
-    switch (msg.type) {
-      case 'join':
-      case 'ping':
-        this.handlePeerPresence(msg.from, msg.name, msg.muted, msg.deafened, msg.type === 'join');
-        break;
-      case 'state': {
-        const peer = this.peers.get(msg.from);
-        if (peer) {
-          peer.name = msg.name || peer.name;
-          peer.muted = Boolean(msg.muted);
-          peer.deafened = Boolean(msg.deafened);
-          peer.lastSeen = Date.now();
-          this.emit();
-        }
-        break;
-      }
-      case 'leave':
-        this.removePeer(msg.from);
-        break;
-      case 'offer':
-        if (msg.to === this.myPeerId) {
-          void this.handleOffer(msg.from, msg.name, msg.sdp);
-        }
-        break;
-      case 'answer':
-        if (msg.to === this.myPeerId) {
-          void this.handleAnswer(msg.from, msg.sdp);
-        }
-        break;
-      case 'ice':
-        if (msg.to === this.myPeerId) {
-          void this.handleIce(msg.from, msg.candidate);
-        }
-        break;
-    }
-  }
-
-  private handlePeerPresence(
-    peerId: string,
-    name: string,
-    muted: boolean,
-    deafened: boolean,
-    isJoin: boolean
-  ): void {
-    const existing = this.peers.get(peerId);
-    if (existing) {
-      existing.name = name || existing.name;
-      existing.muted = Boolean(muted);
-      existing.deafened = Boolean(deafened);
-      existing.lastSeen = Date.now();
-      if (isJoin && (existing.status === 'failed' || existing.status === 'disconnected')) {
-        this.removePeer(peerId);
-      } else {
-        this.emit();
-        return;
-      }
-    }
-
-    if (this.peers.size >= 5) return; // max 6 total players (you + 5)
-
-    const peer = this.createPeer(peerId, name || 'Player');
-    peer.muted = Boolean(muted);
-    peer.deafened = Boolean(deafened);
-
-    // Deterministic tie-breaker: higher peerId initiates WebRTC offer to avoid glare.
-    // If our ID is lower, immediately reply with a ping so the joining peer sees us right away (<1s).
-    if (this.myPeerId > peerId) {
-      void this.createAndSendOffer(peer);
-    } else if (isJoin) {
-      this.sendSignal({
-        type: 'ping',
-        from: this.myPeerId,
-        name: this.myName,
-        muted: this.isEffectivelyMuted(),
-        deafened: this.deafened,
-        ts: Date.now(),
-      });
-    }
-    this.emit();
-  }
-
-  private createPeer(peerId: string, name: string): InternalPeer {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-
-    if (this.localStream) {
-      this.localStream.getTracks().forEach((track) => {
-        pc.addTrack(track, this.localStream!);
-      });
-    }
-
-    const peer: InternalPeer = {
-      peerId,
-      name,
-      pc,
-      status: 'connecting',
-      muted: false,
-      deafened: false,
-      speaking: false,
-      volume: 1,
-      level: 0,
-      lastSeen: Date.now(),
-      pendingIce: [],
-      stream: null,
-      audioEl: null,
-      sourceNode: null,
-      gainNode: null,
-      analyser: null,
-      analyserData: null,
-    };
-
-    pc.onicecandidate = (ev) => {
-      if (ev.candidate) {
-        this.sendSignal({
-          type: 'ice',
-          from: this.myPeerId,
-          to: peerId,
-          candidate: ev.candidate.toJSON(),
-          ts: Date.now(),
-        });
-      }
-    };
-
-    pc.ontrack = (ev) => {
-      const [remoteStream] = ev.streams;
-      if (remoteStream) {
-        peer.stream = remoteStream;
-      } else if (ev.track) {
-        peer.stream = new MediaStream([ev.track]);
-      }
-      this.routePeerStream(peer);
-    };
-
-    pc.onconnectionstatechange = () => {
-      const s = pc.connectionState;
-      if (s === 'connected') peer.status = 'connected';
-      else if (s === 'connecting' || s === 'new') peer.status = 'connecting';
-      else if (s === 'disconnected') peer.status = 'disconnected';
-      else if (s === 'failed') peer.status = 'failed';
-      else if (s === 'closed') peer.status = 'disconnected';
-      this.emit();
-    };
-
-    this.peers.set(peerId, peer);
-    return peer;
-  }
-
-  private async createAndSendOffer(peer: InternalPeer): Promise<void> {
-    try {
-      const offer = await peer.pc.createOffer({
-        offerToReceiveAudio: true,
-        offerToReceiveVideo: false,
-      });
-      await peer.pc.setLocalDescription(offer);
-      if (peer.pc.localDescription) {
-        this.sendSignal({
-          type: 'offer',
-          from: this.myPeerId,
-          to: peer.peerId,
-          name: this.myName,
-          sdp: {
-            type: peer.pc.localDescription.type,
-            sdp: peer.pc.localDescription.sdp,
-          },
-          ts: Date.now(),
-        });
-      }
-    } catch {
-      peer.status = 'failed';
-      this.emit();
-    }
-  }
-
-  private async handleOffer(from: string, name: string, sdp: RTCSessionDescriptionInit): Promise<void> {
-    let peer = this.peers.get(from);
-    if (!peer) {
-      if (this.peers.size >= 5) return;
-      peer = this.createPeer(from, name || 'Player');
-    } else {
-      peer.name = name || peer.name;
-      peer.lastSeen = Date.now();
-    }
-
-    try {
-      await peer.pc.setRemoteDescription(new RTCSessionDescription(sdp));
-      for (const ice of peer.pendingIce) {
-        await peer.pc.addIceCandidate(new RTCIceCandidate(ice)).catch(() => {});
-      }
-      peer.pendingIce = [];
-
-      const answer = await peer.pc.createAnswer();
-      await peer.pc.setLocalDescription(answer);
-      if (peer.pc.localDescription) {
-        this.sendSignal({
-          type: 'answer',
-          from: this.myPeerId,
-          to: from,
-          name: this.myName,
-          sdp: {
-            type: peer.pc.localDescription.type,
-            sdp: peer.pc.localDescription.sdp,
-          },
-          ts: Date.now(),
-        });
-      }
-      this.emit();
-    } catch {
-      peer.status = 'failed';
-      this.emit();
-    }
-  }
-
-  private async handleAnswer(from: string, sdp: RTCSessionDescriptionInit): Promise<void> {
-    const peer = this.peers.get(from);
-    if (!peer) return;
-    peer.lastSeen = Date.now();
-    try {
-      if (peer.pc.signalingState === 'have-local-offer') {
-        await peer.pc.setRemoteDescription(new RTCSessionDescription(sdp));
-        for (const ice of peer.pendingIce) {
-          await peer.pc.addIceCandidate(new RTCIceCandidate(ice)).catch(() => {});
-        }
-        peer.pendingIce = [];
-      }
-    } catch {
-      peer.status = 'failed';
-      this.emit();
-    }
-  }
-
-  private async handleIce(from: string, candidate: RTCIceCandidateInit): Promise<void> {
-    const peer = this.peers.get(from);
-    if (!peer) return;
-    peer.lastSeen = Date.now();
-    if (peer.pc.remoteDescription) {
-      await peer.pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
-    } else {
-      peer.pendingIce.push(candidate);
-    }
   }
 
   private routePeerStream(peer: InternalPeer): void {
     if (!peer.stream) return;
 
-    // Clean up existing audio nodes before re-routing
     try {
       peer.sourceNode?.disconnect();
     } catch {
@@ -976,7 +917,6 @@ export class VoiceChatEngine {
     peer.analyser = null;
     peer.analyserData = null;
 
-    // Always keep a hidden <audio> element attached so Chromium/Safari keep WebRTC pumping packets
     if (!peer.audioEl) {
       const audio = document.createElement('audio');
       audio.autoplay = true;
@@ -988,7 +928,7 @@ export class VoiceChatEngine {
 
     const useWebAudio = this.audioMode === 'pov' && this.audioCtx && this.compressorNode;
     if (useWebAudio && this.audioCtx && this.compressorNode) {
-      // Mute raw <audio> element so ALL output flows through Web Audio Media pipeline
+      // Keep raw <audio> muted so ALL output runs through Web Audio Media pipeline
       peer.audioEl.muted = true;
       peer.audioEl.volume = 0;
       void peer.audioEl.play().catch(() => {});
@@ -1009,12 +949,10 @@ export class VoiceChatEngine {
         peer.analyser = analyser;
         peer.analyserData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
       } catch {
-        // Fallback cleanly to standard <audio> element
         peer.audioEl.muted = this.deafened;
         peer.audioEl.volume = this.deafened ? 0 : Math.min(1, peer.volume);
       }
     } else {
-      // Standard WebRTC call element output
       peer.audioEl.muted = this.deafened;
       peer.audioEl.volume = this.deafened ? 0 : Math.min(1, peer.volume);
       void peer.audioEl.play().catch(() => {});
@@ -1046,8 +984,7 @@ export class VoiceChatEngine {
       this.localAnalyser.getByteFrequencyData(this.localAnalyserData);
       let sum = 0;
       for (let i = 0; i < this.localAnalyserData.length; i++) sum += this.localAnalyserData[i];
-      const avg = sum / this.localAnalyserData.length / 128;
-      const clamped = Math.min(1, avg);
+      const clamped = Math.min(1, sum / this.localAnalyserData.length / 128);
       const speaking = clamped > 0.11;
       if (speaking !== this.mySpeaking || Math.abs(clamped - this.myLevel) > 0.08) {
         this.mySpeaking = speaking;
@@ -1082,15 +1019,6 @@ export class VoiceChatEngine {
     if (changed) this.emit();
   }
 
-  private pruneStalePeers(): void {
-    const now = Date.now();
-    for (const [id, peer] of this.peers.entries()) {
-      if (peer.status !== 'connected' && now - peer.lastSeen > PEER_STALE_MS) {
-        this.removePeer(id);
-      }
-    }
-  }
-
   private removePeer(peerId: string): void {
     const peer = this.peers.get(peerId);
     if (!peer) return;
@@ -1100,6 +1028,16 @@ export class VoiceChatEngine {
   }
 
   private disposePeerResources(peer: InternalPeer): void {
+    try {
+      peer.mediaCall?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      peer.dataConn?.close();
+    } catch {
+      // ignore
+    }
     try {
       peer.sourceNode?.disconnect();
     } catch {
@@ -1114,11 +1052,6 @@ export class VoiceChatEngine {
       peer.audioEl.srcObject = null;
       peer.audioEl.remove();
       peer.audioEl = null;
-    }
-    try {
-      peer.pc.close();
-    } catch {
-      // ignore
     }
   }
 }
