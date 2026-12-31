@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Calculator,
+  Headphones,
   History as HistoryIcon,
+  Mic,
+  MicOff,
   Radio,
   Settings,
   Trophy,
@@ -57,6 +60,12 @@ import { ToastContainer } from './components/ToastContainer';
 import { ConfirmModal } from './components/ConfirmModal';
 import { ProofLightbox } from './components/ProofLightbox';
 import { SquadRoomModal } from './components/SquadRoomModal';
+import { VoiceChatModal } from './components/VoiceChatModal';
+import {
+  getVoiceCodeFromUrl,
+  voiceChat,
+  type VoiceStateSnapshot,
+} from './services/voiceChat';
 import type { BatchRow } from './components/BatchScanModal';
 import { TrackPage } from './pages/TrackPage';
 import { HistoryPage } from './pages/HistoryPage';
@@ -104,6 +113,11 @@ export function App() {
   const [roomModalOpen, setRoomModalOpen] = useState(false);
   const [urlJoinCode, setUrlJoinCode] = useState('');
 
+  // Zero-login Discord-style Voice Chat state (with Raw POV media routing)
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [urlVoiceCode, setUrlVoiceCode] = useState('');
+  const [voiceState, setVoiceState] = useState<VoiceStateSnapshot>(() => voiceChat.getSnapshot());
+
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [proofView, setProofView] = useState<{ url?: string; title?: string }>({});
   const [confirmState, setConfirmState] = useState<ConfirmState>({
@@ -148,12 +162,19 @@ export function App() {
     setConfirmState({ ...opts, open: true });
   }, []);
 
-  // Auto-open Join dialog when opened via ?room=CODE (and land on History if ?tab=history)
+  // Subscribe to WebRTC voice chat engine updates
+  useEffect(() => voiceChat.subscribe(setVoiceState), []);
+
+  // Auto-open Join dialog when opened via ?room=CODE or ?voice=CODE
   useEffect(() => {
     const code = getRoomCodeFromUrl();
     const targetTab = getInitialTabFromUrl();
+    const vCode = getVoiceCodeFromUrl();
     if (targetTab) setTab(targetTab);
-    if (code && code.length === 6) {
+    if (vCode && vCode.length >= 4) {
+      setUrlVoiceCode(vCode);
+      setVoiceModalOpen(true);
+    } else if (code && code.length === 6) {
       setUrlJoinCode(code);
       setRoomModalOpen(true);
     }
@@ -642,33 +663,61 @@ export function App() {
             })}
           </nav>
 
-          {/* Squad Room Connect Button */}
-          <button
-            type="button"
-            onClick={() => {
-              tapSound();
-              setRoomModalOpen(true);
-            }}
-            className={`squash-btn shrink-0 inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-bold uppercase tracking-wider cursor-pointer ${
-              roomSession
-                ? 'bg-[#00ffcc]/15 border-[#00ffcc]/50 text-[#00ffcc] glow-border'
-                : 'bg-[#181818] hover:bg-[#222] border-white/15 text-neutral-100'
-            }`}
-            title="Connect 4–5 squad members & permanent shared history"
-          >
-            {roomSession ? (
-              <>
-                <Radio className="w-3.5 h-3.5 live-dot" />
-                <span>{roomMembersCount || 1}/5</span>
-              </>
-            ) : (
-              <>
-                <Users className="w-3.5 h-3.5 text-[#00ffcc]" />
-                <span className="hidden sm:inline">Squad Room</span>
-                <span className="sm:hidden">Room</span>
-              </>
-            )}
-          </button>
+          {/* Voice Chat + Squad Room Connect Buttons */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                tapSound();
+                setVoiceModalOpen(true);
+              }}
+              className={`squash-btn shrink-0 inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-bold uppercase tracking-wider cursor-pointer ${
+                voiceState.status === 'connected'
+                  ? 'bg-[#00ffcc]/15 border-[#00ffcc]/55 text-[#00ffcc] glow-border'
+                  : 'bg-[#181818] hover:bg-[#222] border-white/15 text-neutral-100'
+              }`}
+              title="Zero-login Squad Voice Chat (Raw POV Mode)"
+              aria-label="Open Squad Voice Chat"
+            >
+              <Headphones
+                className={`w-3.5 h-3.5 ${
+                  voiceState.status === 'connected' ? 'text-[#00ffcc] animate-pulse' : 'text-[#00ffcc]'
+                }`}
+              />
+              {voiceState.status === 'connected' ? (
+                <span>{1 + voiceState.peers.length}</span>
+              ) : (
+                <span className="hidden sm:inline">Voice</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                tapSound();
+                setRoomModalOpen(true);
+              }}
+              className={`squash-btn shrink-0 inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-bold uppercase tracking-wider cursor-pointer ${
+                roomSession
+                  ? 'bg-[#00ffcc]/15 border-[#00ffcc]/50 text-[#00ffcc] glow-border'
+                  : 'bg-[#181818] hover:bg-[#222] border-white/15 text-neutral-100'
+              }`}
+              title="Connect 4–5 squad members & permanent shared history"
+            >
+              {roomSession ? (
+                <>
+                  <Radio className="w-3.5 h-3.5 live-dot" />
+                  <span>{roomMembersCount || 1}/5</span>
+                </>
+              ) : (
+                <>
+                  <Users className="w-3.5 h-3.5 text-[#00ffcc]" />
+                  <span className="hidden sm:inline">Squad Room</span>
+                  <span className="sm:hidden">Room</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -852,7 +901,57 @@ export function App() {
         </div>
       </nav>
 
+      {/* Floating Minimized Voice Pill when connected in background */}
+      {voiceState.status === 'connected' && !voiceModalOpen && (
+        <div className="fixed bottom-20 md:bottom-5 right-3 sm:right-5 z-40 flex items-center gap-2 rounded-full bg-[#0f1f1b]/95 backdrop-blur-md border border-[#00ffcc]/45 shadow-[0_10px_30px_rgba(0,0,0,0.55)] px-2.5 py-1.5">
+          <button
+            type="button"
+            onClick={() => setVoiceModalOpen(true)}
+            className="flex items-center gap-2 cursor-pointer"
+          >
+            <span
+              className={`w-2.5 h-2.5 rounded-full ${
+                voiceState.mySpeaking || voiceState.peers.some((p) => p.speaking)
+                  ? 'bg-[#00ffcc] animate-ping'
+                  : 'bg-[#00ffcc]'
+              }`}
+            />
+            <span className="text-[11px] font-bold text-white tracking-wide">
+              Voice • {voiceState.roomCode}
+            </span>
+            <span className="text-[10px] font-bold text-[#00ffcc]">
+              {1 + voiceState.peers.length}/6
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => voiceChat.toggleMute()}
+            aria-label={voiceState.muted ? 'Unmute microphone' : 'Mute microphone'}
+            className={`p-1.5 rounded-full cursor-pointer ${
+              voiceState.muted || voiceState.deafened
+                ? 'bg-red-500/25 text-red-200'
+                : 'bg-white/10 text-[#00ffcc]'
+            }`}
+          >
+            {voiceState.muted || voiceState.deafened ? (
+              <MicOff className="w-3.5 h-3.5" />
+            ) : (
+              <Mic className="w-3.5 h-3.5" />
+            )}
+          </button>
+        </div>
+      )}
+
       {/* Modals & Toasts */}
+      <VoiceChatModal
+        open={voiceModalOpen}
+        initialJoinCode={urlVoiceCode}
+        defaultName={roomSession?.memberName || activeTeam.name}
+        defaultRoomCode={roomSession?.roomCode}
+        voiceState={voiceState}
+        onNotify={notify}
+        onClose={() => setVoiceModalOpen(false)}
+      />
       <SquadRoomModal
         open={roomModalOpen}
         initialJoinCode={urlJoinCode}
