@@ -23,8 +23,7 @@ html, body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  background: radial-gradient(circle at top right, #0a1f1b 0%, #060606 42%, #050505 100%);
-  background-attachment: fixed;
+  background: radial-gradient(ellipse at top right, #0a1f1b 0%, #060606 42%, #050505 100%) no-repeat #050505;
   color: var(--text-main);
   font-family: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   color-scheme: dark;

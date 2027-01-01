@@ -58,13 +58,12 @@ export interface VoiceJoinOptions {
 const MAX_SLOTS = 6;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const VOICE_NAME_KEY = 'est_voice_name_v1';
-const BASE_PROBE_INTERVAL_MS = 10000;
-const METER_INTERVAL_MS = 140;
+const BASE_PROBE_INTERVAL_MS = 15000;
+const METER_INTERVAL_MS = 180;
 
 const ICE_SERVERS: RTCIceServer[] = [
-  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] },
+  { urls: ['stun:stun.l.google.com:19302'] },
   { urls: ['stun:stun.cloudflare.com:3478'] },
-  { urls: ['stun:global.stun.twilio.com:3478'] },
 ];
 
 interface PeerMeta {
@@ -311,7 +310,7 @@ export class VoiceChatEngine {
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AC) return null;
       if (!this.audioCtx || this.audioCtx.state === 'closed') {
-        this.audioCtx = new AC({ latencyHint: 'interactive' });
+        this.audioCtx = new AC({ latencyHint: 'playback' });
         const comp = this.audioCtx.createDynamicsCompressor();
         comp.threshold.value = -16;
         comp.knee.value = 18;
@@ -607,30 +606,46 @@ export class VoiceChatEngine {
     if (!this.peer || !this.localStream || this.peer.destroyed || !this.peer.open) return;
     const now = Date.now();
 
-    for (let slot = 0; slot < MAX_SLOTS; slot++) {
-      if (slot === this.mySlot) continue;
+    // Only connect to LOWER slots (already known occupied because claimFreeSlot hit 'unavailable-id').
+    // Late joiners always have a higher slot and immediately connect to everyone already inside!
+    // This eliminates the massive 5x simultaneous RTCPeerConnection CPU burst on budget Android phones.
+    const targets: number[] = [];
+    for (let slot = 0; slot < this.mySlot; slot++) {
       const targetId = slotPeerId(this.roomCode, slot);
       const existing = this.peers.get(targetId);
-
       if (existing && (existing.status === 'connected' || existing.status === 'connecting')) {
         continue;
       }
-
-      // After initial join, only lower slots are actively re-probed (late joiners always probe all slots on join!)
-      // Exception: if alone, gently re-check slots every ~20s in case a peer recovered from sleep.
-      if (!initial && slot > this.mySlot && this.peers.size > 0) {
-        continue;
-      }
-
       const lastProbe = this.probingSlots.get(targetId) || 0;
-      const backoffMs = initial
-        ? 0
-        : BASE_PROBE_INTERVAL_MS + (slot > this.mySlot ? this.emptyProbeCycles * 3000 : 0);
-      if (now - lastProbe < backoffMs) continue;
-
-      this.probingSlots.set(targetId, now);
-      this.initiatePeerConnection(targetId);
+      if (!initial && now - lastProbe < BASE_PROBE_INTERVAL_MS) continue;
+      targets.push(slot);
     }
+
+    // Also, if we're slot 0 with 0 peers (e.g. previous slot 0 left and we took it),
+    // gently stagger-check higher slots once in a while so nobody gets missed.
+    if (!initial && this.mySlot === 0 && this.peers.size === 0) {
+      const nextSlot = 1 + (this.emptyProbeCycles % (MAX_SLOTS - 1));
+      const targetId = slotPeerId(this.roomCode, nextSlot);
+      const lastProbe = this.probingSlots.get(targetId) || 0;
+      if (now - lastProbe >= BASE_PROBE_INTERVAL_MS) {
+        targets.push(nextSlot);
+      }
+    }
+
+    targets.forEach((slot, idx) => {
+      const targetId = slotPeerId(this.roomCode, slot);
+      this.probingSlots.set(targetId, now);
+      if (idx === 0) {
+        this.initiatePeerConnection(targetId);
+      } else {
+        // Stagger by 180ms per peer so mobile CPUs never choke on parallel ICE gathering
+        window.setTimeout(() => {
+          if (this.status === 'connected' && !this.peers.has(targetId)) {
+            this.initiatePeerConnection(targetId);
+          }
+        }, idx * 180);
+      }
+    });
   }
 
   private initiatePeerConnection(targetId: string): void {

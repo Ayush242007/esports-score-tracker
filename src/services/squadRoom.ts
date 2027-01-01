@@ -211,15 +211,10 @@ async function writeRemoteRoom(room: StoredRoomPayload, timeoutMs = 7000): Promi
   }
 }
 
-function sendLivePing(roomCode: string, updatedBy: string, type = 'update'): void {
-  try {
-    fetch(`${NTFY_BASE}/${ntfyTopic(roomCode)}`, {
-      method: 'POST',
-      body: JSON.stringify({ ts: Date.now(), updatedBy, type }),
-    }).catch(() => {});
-  } catch {
-    // ignore ping errors; polling fallback still catches updates
-  }
+function sendLivePing(_roomCode: string, _updatedBy: string, _type = 'update'): void {
+  // ntfy.sh blocks browser POST with HTTP 403; textdb.dev + BroadcastChannel sync cleanly.
+  void NTFY_BASE;
+  void ntfyTopic;
 }
 
 /**
@@ -490,7 +485,6 @@ export function subscribeSquadRoom(
   onStatus: (status: RoomSyncStatus) => void
 ): () => void {
   let active = true;
-  let es: EventSource | null = null;
   let pollTimer: number | null = null;
 
   // Serve cached room immediately so UI renders instantly
@@ -513,18 +507,27 @@ export function subscribeSquadRoom(
     ch = null;
   }
 
+  let lastSig = '';
+  const roomSig = (r: StoredRoomPayload) =>
+    `${r.updatedAt}|${Object.keys(r.history || {}).length}|${Object.keys(r.members || {}).length}|${r.lastUpdatedBy || ''}`;
+
   const pullLatest = async () => {
     if (!active || !navigator.onLine) {
       if (active && !navigator.onLine) onStatus('offline');
       return;
     }
+    if (typeof document !== 'undefined' && document.hidden) return;
     const remote = await fetchRemoteRoom(session.roomCode);
     if (!active) return;
     if (remote) {
       const local = getCachedRoom(session.roomCode);
       const merged = local ? mergeRooms(local, remote) : remote;
-      setCachedRoom(merged);
-      onData(merged);
+      const sig = roomSig(merged);
+      if (sig !== lastSig) {
+        lastSig = sig;
+        setCachedRoom(merged);
+        onData(merged);
+      }
       onStatus('live');
     }
   };
@@ -533,32 +536,11 @@ export function subscribeSquadRoom(
   onStatus(navigator.onLine ? 'connecting' : 'offline');
   pullLatest();
 
-  // Instant real-time push via ntfy.sh SSE
-  const connectSse = () => {
-    if (!active || !navigator.onLine || typeof EventSource === 'undefined') return;
-    try {
-      es = new EventSource(`${NTFY_BASE}/${ntfyTopic(session.roomCode)}/sse`);
-      es.onopen = () => {
-        if (active) onStatus('live');
-      };
-      es.onmessage = () => {
-        pullLatest();
-      };
-      es.onerror = () => {
-        // EventSource auto-reconnects; polling fallback keeps data fresh
-      };
-    } catch {
-      es = null;
-    }
-  };
-  connectSse();
-
-  // Gentle 8s polling fallback (handles mobile carrier SSE sleep)
-  pollTimer = window.setInterval(pullLatest, 8000);
+  // Gentle 12s polling fallback (skips when hidden; avoids blocked ntfy.sh POST spam)
+  pollTimer = window.setInterval(pullLatest, 12000);
 
   return () => {
     active = false;
-    if (es) es.close();
     if (pollTimer) window.clearInterval(pollTimer);
     if (ch) ch.close();
   };

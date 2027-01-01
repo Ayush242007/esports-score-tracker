@@ -10,6 +10,7 @@ import {
   Settings,
   Trophy,
   Users,
+  Volume2,
   WifiOff,
 } from 'lucide-react';
 import type {
@@ -580,7 +581,7 @@ export function App() {
   return (
     <div className="min-h-screen flex flex-col">
       {/* Top App Header with safe-area-top protection */}
-      <header className="sticky top-0 z-30 bg-[#0d0d0d]/92 backdrop-blur-md border-b border-white/10 safe-pt">
+      <header className="sticky top-0 z-30 bg-[#0d0d0d]/96 border-b border-white/10 safe-pt">
         <div className="max-w-5xl mx-auto px-3.5 pb-3 flex items-center justify-between gap-2.5">
           {/* Active Squad Name + Avatar */}
           <button
@@ -721,21 +722,89 @@ export function App() {
         </div>
       </header>
 
-      {/* Permanent Shared Squad Banner */}
+      {/* Permanent Shared Squad Banner + Discord-Style 1-Tap Voice Channel */}
       {roomSession && (
-        <div className="bg-[#0e201b] border-b border-[#00ffcc]/25 px-4 py-1.5 text-center text-[11px] text-[#b4fff0]">
-          <button
-            type="button"
-            onClick={() => setRoomModalOpen(true)}
-            className="inline-flex items-center flex-wrap justify-center gap-2 cursor-pointer hover:underline"
-          >
-            <span className="font-bold uppercase tracking-wider text-[#00ffcc]">
-              Room {roomSession.roomCode}
-            </span>
-            <span>• {roomMembersCount}/5 members</span>
-            <span>• {combinedRecords.length} shared saved</span>
-            {roomData?.lastUpdatedBy && <span>• Last edit: {roomData.lastUpdatedBy}</span>}
-          </button>
+        <div className="bg-[#0e201b] border-b border-[#00ffcc]/25 px-3 sm:px-4 py-1.5">
+          <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
+            <button
+              type="button"
+              onClick={() => setRoomModalOpen(true)}
+              className="inline-flex items-center flex-wrap justify-center sm:justify-start gap-2 text-[11px] text-[#b4fff0] cursor-pointer hover:underline"
+            >
+              <span className="font-bold uppercase tracking-wider text-[#00ffcc]">
+                Room {roomSession.roomCode}
+              </span>
+              <span>• {roomMembersCount}/5 members</span>
+              <span>• {combinedRecords.length} shared saved</span>
+              {roomData?.lastUpdatedBy && <span>• Last edit: {roomData.lastUpdatedBy}</span>}
+            </button>
+
+            {/* Discord-style persistent Voice Channel — join anytime with 1 tap, ZERO code needed! */}
+            <div className="flex items-center justify-between sm:justify-end gap-2 rounded-xl bg-[#2b2d31] border border-white/10 px-2.5 py-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Volume2
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    voiceState.status === 'connected' && voiceState.roomCode === roomSession.roomCode
+                      ? 'text-[#23a55a]'
+                      : 'text-[#b5bac1]'
+                  }`}
+                />
+                <span className="text-[11px] font-bold text-[#f2f3f5] truncate">
+                  voice-chat
+                </span>
+                {voiceState.status === 'connected' && voiceState.roomCode === roomSession.roomCode && (
+                  <span className="text-[10px] font-bold text-[#23a55a] shrink-0">
+                    {1 + voiceState.peers.length}/6
+                  </span>
+                )}
+              </div>
+
+              {voiceState.status === 'connected' && voiceState.roomCode === roomSession.roomCode ? (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setVoiceModalOpen(true)}
+                    className="px-2.5 py-1 rounded-lg bg-[#5865f2] hover:bg-[#4752c4] text-[10px] font-bold text-white cursor-pointer"
+                  >
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      voiceChat.leave();
+                      notify('info', 'Left voice channel');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#da373c] hover:bg-[#a12828] text-[10px] font-bold text-white cursor-pointer"
+                  >
+                    Leave
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={voiceState.status === 'joining'}
+                  onClick={async () => {
+                    tapSound();
+                    const ok = await voiceChat.join({
+                      roomCode: roomSession.roomCode,
+                      name: roomSession.memberName || activeTeam.name || 'Player',
+                      audioMode: 'pov',
+                      micPreset: 'clear',
+                    });
+                    if (ok) {
+                      setVoiceModalOpen(true);
+                      notify('success', 'Voice Connected', `Joined Room ${roomSession.roomCode} voice-chat`);
+                    } else {
+                      setVoiceModalOpen(true);
+                    }
+                  }}
+                  className="px-3 py-1 rounded-lg bg-[#23a55a] hover:bg-[#1f934f] disabled:opacity-50 text-[10px] font-bold text-white cursor-pointer shrink-0"
+                >
+                  {voiceState.status === 'joining' ? 'Joining...' : 'Join Voice Chat'}
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -865,7 +934,7 @@ export function App() {
 
       {/* Mobile Bottom Navigation Bar with smooth gliding neon pill */}
       <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0e0e0e]/95 backdrop-blur-md border-t border-white/10 safe-pb"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-[#0e0e0e]/98 border-t border-white/10 safe-pb"
         aria-label="Mobile navigation"
       >
         <div className="relative grid grid-cols-5 px-1.5 pt-1.5">
@@ -956,6 +1025,35 @@ export function App() {
         draft={draft}
         pointsConfig={settings.pointsConfig}
         existingHistory={combinedRecords}
+        voiceConnected={
+          voiceState.status === 'connected' &&
+          Boolean(roomSession && voiceState.roomCode === roomSession.roomCode)
+        }
+        voiceCount={1 + voiceState.peers.length}
+        voiceJoining={voiceState.status === 'joining'}
+        onJoinVoice={async () => {
+          if (!roomSession) return;
+          tapSound();
+          const ok = await voiceChat.join({
+            roomCode: roomSession.roomCode,
+            name: roomSession.memberName || activeTeam.name || 'Player',
+            audioMode: 'pov',
+            micPreset: 'clear',
+          });
+          setRoomModalOpen(false);
+          setVoiceModalOpen(true);
+          if (ok) {
+            notify('success', 'Voice Connected', `Joined Room ${roomSession.roomCode} voice-chat`);
+          }
+        }}
+        onOpenVoice={() => {
+          setRoomModalOpen(false);
+          setVoiceModalOpen(true);
+        }}
+        onLeaveVoice={() => {
+          voiceChat.leave();
+          notify('info', 'Left voice channel');
+        }}
         onSessionChange={(session, room, status) => {
           setRoomSession(session);
           setRoomData(room);
